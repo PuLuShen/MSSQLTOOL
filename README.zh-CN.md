@@ -4,7 +4,15 @@
 
 [![从 VSIX Gallery 安装](https://ssmsgallery.azurewebsites.net/badge/MSSQLTool.svg)](https://ssmsgallery.azurewebsites.net/extension/MSSQLTool/) [![Open VSIX Gallery](https://www.vsixgallery.com/badge/MSSQLTool.svg)](https://www.vsixgallery.com/extension/MSSQLTool)
 
-🔥 累计下载已突破 100+ 次，感谢开发者们的支持！
+## 项目近况
+
+**目前已有单个版本的下载量超过 200 次，感谢大家的支持！**
+
+更新频率正在逐步放缓，目前大约每周更新一次。每次修改后，我都会在日常工作中持续测试，稳定使用几天后再发布给大家。
+
+不同版本的插件表现可能会有差异。如果遇到使用问题，或有新的建议，欢迎[提交 Issue](https://github.com/PuLuShen/MSSQLTOOL/issues)，也可以到 [Discussions](https://github.com/PuLuShen/MSSQLTOOL/discussions) 交流。
+
+如果插件对您有帮助，欢迎[点个 Star](https://github.com/PuLuShen/MSSQLTOOL) 支持一下。
 
 ## 链接
 

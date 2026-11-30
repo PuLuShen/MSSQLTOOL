@@ -4,7 +4,15 @@
 
 [![Install from VSIX Gallery](https://ssmsgallery.azurewebsites.net/badge/MSSQLTool.svg)](https://ssmsgallery.azurewebsites.net/extension/MSSQLTool/) [![Open VSIX Gallery](https://www.vsixgallery.com/badge/MSSQLTool.svg)](https://www.vsixgallery.com/extension/MSSQLTool)
 
-🔥 **100+ downloads and counting — thank you for the support!**
+## Project update
+
+**A single release has now passed 200 downloads. Thank you for your support!**
+
+Updates are gradually moving to about once a week. I test each change in my day-to-day work and publish a release after a few days of stable use.
+
+Plugin behavior may vary across versions. If you run into a problem or have a suggestion, please [open an issue](https://github.com/PuLuShen/MSSQLTOOL/issues) or join the conversation in [Discussions](https://github.com/PuLuShen/MSSQLTOOL/discussions).
+
+If the plugin has helped you, please consider [giving the project a star](https://github.com/PuLuShen/MSSQLTOOL).
 
 ## Links
 
