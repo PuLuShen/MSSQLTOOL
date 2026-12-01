@@ -12,6 +12,13 @@ namespace MSSQLTool.Completion
     {
         public int Start { get; private set; }
         public int End { get; private set; }
+        /// <summary>
+        /// First character of the batch that holds <see cref="Start"/> (just after the last GO
+        /// line).  DECLARE is batch-scoped, so the statement window alone cannot answer which
+        /// variables are visible at the caret: the declarations usually sit on a line above the
+        /// statement the window begins at.
+        /// </summary>
+        public int BatchStart { get; private set; }
         public int CaretOffset { get; private set; }
         public string BeforeCaret { get; private set; }
         public string AfterCaret { get; private set; }
@@ -24,10 +31,14 @@ namespace MSSQLTool.Completion
             int caret = Math.Max(0, Math.Min(caretOffset, value.Length));
             int start = 0;
             int end = value.Length;
-            Scan(value, caret, ref start, ref end);
+            int batchStart = 0;
+            Scan(value, caret, ref start, ref end, ref batchStart);
             if (start > caret) start = 0;
             if (end < caret) end = value.Length;
             if (start > end) start = end;
+            // The batch cannot start after the statement it contains; a clamped window keeps the
+            // pair ordered even when the caret sits in a slice the scanner never reached.
+            if (batchStart > start) batchStart = start;
 
             int lineStart = value.LastIndexOf('\n', Math.Max(0, caret - 1));
             lineStart = lineStart < 0 ? 0 : lineStart + 1;
@@ -36,6 +47,7 @@ namespace MSSQLTool.Completion
             {
                 Start = start,
                 End = end,
+                BatchStart = batchStart,
                 CaretOffset = caret,
                 BeforeCaret = value.Substring(start, caret - start),
                 AfterCaret = value.Substring(caret, end - caret),
@@ -57,7 +69,7 @@ namespace MSSQLTool.Completion
             }
         }
 
-        private static void Scan(string text, int caret, ref int start, ref int end)
+        private static void Scan(string text, int caret, ref int start, ref int end, ref int batchStart)
         {
             int depth = 0;
             int state = 0; // 0 normal, 1 line comment, 2 block comment, 3 single quote, 4 double quote, 5 bracket
@@ -143,7 +155,13 @@ namespace MSSQLTool.Completion
                     if (depth == 0 && IsGoLine(text, goLineStart, i))
                     {
                         Boundary(i + 1, goLineStart, caret, ref start, ref end, ref endFound);
-                        if (i + 1 <= caret) { firstKeyword = null; moduleBody = false; statementStart = i + 1; }
+                        if (i + 1 <= caret)
+                        {
+                            firstKeyword = null;
+                            moduleBody = false;
+                            statementStart = i + 1;
+                            batchStart = i + 1;
+                        }
                     }
                     lineStart = i + 1;
                     goLineStart = i + 1;
@@ -240,17 +258,17 @@ namespace MSSQLTool.Completion
             return false;
         }
 
-        private static bool IsContinuation(string firstKeyword, string word, string text, int start, bool moduleBody)
+        internal static bool IsContinuation(string firstKeyword, string word, string text, int start, bool moduleBody)
         {
             if (string.IsNullOrEmpty(word)) return false;
             // The body of CREATE/ALTER VIEW is one query; its line-leading SELECT/SET/BEGIN
             // belongs to that query.  Other module bodies are statement lists.
             if (moduleBody) return true;
             // SET is a clause of UPDATE, not a new statement, when written on its own line.
-            if (string.Equals(word, "SET", StringComparison.OrdinalIgnoreCase)
+            if (StartsWord(word, "SET")
                 && (string.Equals(firstKeyword, "UPDATE", StringComparison.OrdinalIgnoreCase)
                     || string.Equals(firstKeyword, "MERGE", StringComparison.OrdinalIgnoreCase))) return true;
-            if (string.Equals(word, "SELECT", StringComparison.OrdinalIgnoreCase))
+            if (StartsWord(word, "SELECT"))
             {
                 // INSERT ... SELECT and a UNION branch both put SELECT at the start of a line
                 // without starting a new statement.
@@ -262,17 +280,26 @@ namespace MSSQLTool.Completion
                     || string.Equals(previous, "EXCEPT", StringComparison.OrdinalIgnoreCase)
                     || string.Equals(previous, "INTERSECT", StringComparison.OrdinalIgnoreCase)) return true;
             }
-            if ((string.Equals(word, "UPDATE", StringComparison.OrdinalIgnoreCase)
-                 || string.Equals(word, "DELETE", StringComparison.OrdinalIgnoreCase)
-                 || string.Equals(word, "INSERT", StringComparison.OrdinalIgnoreCase)
-                 || string.Equals(word, "MERGE", StringComparison.OrdinalIgnoreCase))
+            if ((StartsWord(word, "UPDATE")
+                 || StartsWord(word, "DELETE")
+                 || StartsWord(word, "INSERT")
+                 || StartsWord(word, "MERGE"))
                 && string.Equals(firstKeyword, "WITH", StringComparison.OrdinalIgnoreCase)) return true;
-            if ((string.Equals(word, "UPDATE", StringComparison.OrdinalIgnoreCase)
-                 || string.Equals(word, "DELETE", StringComparison.OrdinalIgnoreCase)
-                 || string.Equals(word, "INSERT", StringComparison.OrdinalIgnoreCase))
+            if ((StartsWord(word, "UPDATE")
+                 || StartsWord(word, "DELETE")
+                 || StartsWord(word, "INSERT"))
                 && string.Equals(firstKeyword, "MERGE", StringComparison.OrdinalIgnoreCase)) return true;
             return false;
         }
+
+        /// <summary>
+        /// True when <paramref name="word"/> is <paramref name="keyword"/> or the beginning of it.
+        /// The window scanner only ever asks about complete starter words, so there this is an
+        /// equality; the caret resolver asks about the half-typed word at the caret ("S" for
+        /// SELECT) to keep an INSERT … SELECT or a UNION branch in one statement.
+        /// </summary>
+        private static bool StartsWord(string word, string keyword)
+            => !string.IsNullOrEmpty(word) && keyword.StartsWith(word, StringComparison.OrdinalIgnoreCase);
 
         private static string PreviousWord(string text, int start)
         {
@@ -346,7 +373,7 @@ namespace MSSQLTool.Completion
             return true;
         }
 
-        private static readonly string[] Starters =
+        internal static readonly string[] Starters =
         {
             "SELECT", "INSERT", "UPDATE", "DELETE", "MERGE", "DECLARE", "SET", "CREATE", "ALTER",
             "DROP", "TRUNCATE", "USE", "PRINT", "EXEC", "EXECUTE", "IF", "WHILE", "BEGIN", "DBCC",

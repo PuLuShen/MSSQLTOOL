@@ -184,6 +184,7 @@
     <Compile Include="Modules\ScriptFactoryAccess.cs" />
     <Compile Include="Modules\ShortcutManager.cs" />
     <Compile Include="Modules\StatusFeedback.cs" />
+    <Compile Include="Modules\ColorSettingsCatalog.cs" />
     <Compile Include="Modules\SettingsManager.cs" />
     <Compile Include="Modules\AppPaths.cs" />
     <Compile Include="Modules\SettingsStore.cs" />
@@ -232,6 +233,11 @@
     <Compile Include="WindowAbout\AboutWindowControl.xaml.cs">
       <DependentUpon>AboutWindowControl.xaml</DependentUpon>
     </Compile>
+    <Compile Include="CompletionDebug\CompletionDebugWindow.cs" />
+    <Compile Include="CompletionDebug\CompletionDebugWindowCommand.cs" />
+    <Compile Include="CompletionDebug\CompletionDebugWindowControl.xaml.cs">
+      <DependentUpon>CompletionDebugWindowControl.xaml</DependentUpon>
+    </Compile>
     <Compile Include="WindowSettings\SettingsWindow.cs" />
     <Compile Include="WindowSettings\SettingsWindowCommand.cs" />
     <Compile Include="WindowSettings\SettingsWindowControl.xaml.cs">
@@ -270,6 +276,11 @@
     <Compile Include="Editor\Vs2022\SqlRelatedHighlightTagger.cs" />
     <Compile Include="Editor\Vs2022\SqlDiagnosticsTagger.cs" />
     <Compile Include="Editor\Vs2022\SqlDiagnosticQuickInfo.cs" />
+    <Compile Include="Editor\Vs2022\SqlObjectPreviewQuickInfo.cs" />
+    <Compile Include="Editor\Vs2022\SqlBraceMatchClassifier.cs" />
+    <Compile Include="Editor\SqlBracketMatcher.cs" />
+    <Compile Include="Editor\HighlightLogDescription.cs" />
+    <Compile Include="Editor\SqlObjectNameFinder.cs" />
     <Compile Include="Editor\Vs2022\SqlEditorServices.cs" />
     <Compile Include="Editor\Vs2022\EditorContextMenuHook.cs" />
     <Compile Include="Model\SqlRenameService.cs" />
@@ -279,6 +290,7 @@
     <Compile Include="Modules\QueryTextHistoryStore.cs" />
     <Compile Include="QueryHistory\QueryTextHistoryEntry.cs" />
     <Compile Include="QueryHistory\QueryTextCaptureService.cs" />
+    <Compile Include="QueryHistory\QueryTabSessionService.cs" />
     <Compile Include="QueryHistory\QueryTextHistoryControl.cs" />
     <Compile Include="QueryHistory\ImportProgressWindow.cs" />
     <Compile Include="QueryHistory\QueryTextHistoryWindowCommand.cs" />
@@ -306,11 +318,16 @@
     <Compile Include="Completion\SqlPromptHighlightAnalyzer.cs" />
     <Compile Include="Completion\SqlPromptHighlightOverlay.cs" />
     <Compile Include="Completion\CompletionModels.cs" />
+    <Compile Include="Completion\CompletionDebugReport.cs" />
+    <Compile Include="Completion\CompletionDebugStore.cs" />
+    <Compile Include="Completion\CompletionDebugText.cs" />
+    <Compile Include="Completion\CompletionDebugCapture.cs" />
     <Compile Include="Completion\CompletionPopupPlacement.cs" />
     <Compile Include="Completion\CompletionPresenter.cs" />
     <Compile Include="Completion\CompletionTrace.cs" />
     <Compile Include="Completion\SqlCompletionAnalyzer.cs" />
     <Compile Include="Completion\SqlMetadataCache.cs" />
+    <Compile Include="Completion\SqlObjectPreviewService.cs" />
     <Compile Include="Completion\SqlMetadataCache.Store.cs" />
     <Compile Include="Completion\MetadataPersistence.cs" />
     <Compile Include="Completion\MetadataDiagnostics.cs" />
@@ -594,6 +611,7 @@
     <Reference Include="System.IO.Compression.FileSystem" />
     <Reference Include="System.Web" />
     <Reference Include="System.Windows.Forms" />
+    <Reference Include="WindowsFormsIntegration" />
     <Reference Include="System.Xaml" />
     <Reference Include="System.Xml.Linq" />
     <Reference Include="System.Xml" />
@@ -786,6 +804,10 @@
       <Generator>MSBuild:Compile</Generator>
     </Page>
     <Page Include="WindowAbout\AboutWindowControl.xaml">
+      <Generator>MSBuild:Compile</Generator>
+      <SubType>Designer</SubType>
+    </Page>
+    <Page Include="CompletionDebug\CompletionDebugWindowControl.xaml">
       <Generator>MSBuild:Compile</Generator>
       <SubType>Designer</SubType>
     </Page>

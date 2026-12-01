@@ -28,7 +28,8 @@ namespace MSSQLTool
 
     public static class SnippetVariableProcessor
     {
-        public static SnippetVariableResult ProcessVariables(string body, string cursorMarker)
+        public static SnippetVariableResult ProcessVariables(string body, string cursorMarker,
+            string server = null, string database = null, Func<string> readClipboard = null)
         {
             if (string.IsNullOrEmpty(body))
                 return new SnippetVariableResult(string.Empty, -1);
@@ -39,6 +40,19 @@ namespace MSSQLTool
             text = text.Replace("$DATE$", DateTime.Now.ToString("yyyy-MM-dd"));
             text = text.Replace("$TIME$", DateTime.Now.ToString("HH:mm:ss"));
             text = text.Replace("$USER$", Environment.UserName);
+            text = text.Replace("$MACHINE$", Environment.MachineName);
+            if (text.Contains("$GUID$"))
+                text = text.Replace("$GUID$", Guid.NewGuid().ToString());
+            text = text.Replace("$SERVER$", server ?? string.Empty).Replace("$DBNAME$", database ?? string.Empty);
+            if (text.Contains("$PASTE$"))
+                text = text.Replace("$PASTE$", readClipboard?.Invoke() ?? string.Empty);
+            text = Regex.Replace(text, @"\$(DATE|TIME)\(([^\r\n]+?)\)\$", match =>
+            {
+                try { return DateTime.Now.ToString(match.Groups[2].Value); }
+                catch (FormatException) { return match.Value; }
+            });
+            text = Regex.Replace(text, @"\$SELECTIONSTART\$([\s\S]*?)\$SELECTIONEND\$", match =>
+                "${1:" + match.Groups[1].Value + "}");
 
             // SQL Prompt/VS Code-style numbered placeholders: ${1:name}, ${2}, ${0}.
             // Repeated indexes reuse the first default value.

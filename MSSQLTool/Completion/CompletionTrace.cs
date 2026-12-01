@@ -4,6 +4,9 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Runtime.CompilerServices;
+using System.Windows.Input;
+using Microsoft.VisualStudio.Text.Editor;
 
 namespace MSSQLTool.Completion
 {
@@ -19,6 +22,14 @@ namespace MSSQLTool.Completion
         [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
         [DllImport("user32.dll")] private static extern int GetWindowText(IntPtr window, StringBuilder text, int count);
         [DllImport("user32.dll")] private static extern int GetClassName(IntPtr window, StringBuilder name, int count);
+        [DllImport("user32.dll")] private static extern bool IsChild(IntPtr parent, IntPtr child);
+        [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr window, out uint processId);
+        [DllImport("kernel32.dll")] private static extern uint GetCurrentThreadId();
+        [DllImport("user32.dll", SetLastError = true)]
+        private static extern IntPtr SetWindowsHookEx(int id, FocusHookCallback callback, IntPtr module, uint thread);
+        [DllImport("user32.dll")] private static extern bool UnhookWindowsHookEx(IntPtr hook);
+        [DllImport("user32.dll")] private static extern IntPtr CallNextHookEx(IntPtr hook, int code, IntPtr target, IntPtr previous);
+        private delegate IntPtr FocusHookCallback(int code, IntPtr target, IntPtr previous);
 
         private static readonly Stopwatch Clock = Stopwatch.StartNew();
 
@@ -34,6 +45,85 @@ namespace MSSQLTool.Completion
         /// keystroke must not pay for a dump nobody asked for.
         /// </summary>
         public static bool DetailEnabled => RuntimeLog.DetailedEnabled;
+        public static bool FocusEnabled => RuntimeLog.Enabled && RuntimeLog.CompletionFocus;
+
+        internal sealed class PopupFocusCapture : IDisposable
+        {
+            private const int WhCbt = 5;
+            private const int HcbtSetFocus = 9;
+            private readonly Func<IntPtr> popupHandle;
+            private readonly FocusHookCallback callback;
+            private readonly List<string> transfers = new List<string>(4);
+            private IntPtr hook;
+
+            public PopupFocusCapture(Func<IntPtr> popupHandle)
+            {
+                this.popupHandle = popupHandle;
+                callback = Capture;
+                hook = SetWindowsHookEx(WhCbt, callback, IntPtr.Zero, GetCurrentThreadId());
+                if (hook == IntPtr.Zero)
+                    RuntimeLog.Write("COMPLETE_FOCUS", "native.capture.unavailable win32=" + Marshal.GetLastWin32Error());
+            }
+
+            private IntPtr Capture(int code, IntPtr target, IntPtr previous)
+            {
+                if (code == HcbtSetFocus && transfers.Count < 4)
+                {
+                    try
+                    {
+                        IntPtr popup = popupHandle();
+                        if (popup != IntPtr.Zero && target != IntPtr.Zero && (target == popup || IsChild(popup, target)))
+                        {
+                            string stack = new StackTrace(skipFrames: 1, fNeedFileInfo: false).ToString();
+                            transfers.Add("native.focus-request at=" + Clock.ElapsedMilliseconds + "ms"
+                                + " target=" + Describe(target, includeTitle: false)
+                                + " previous=" + Describe(previous, includeTitle: false)
+                                + " stack=" + Snippet(stack, 6000));
+                        }
+                    }
+                    catch (Exception) { /* Diagnostics must never interrupt the native focus operation. */ }
+                }
+                return CallNextHookEx(hook, code, target, previous);
+            }
+
+            public void Dispose()
+            {
+                if (hook != IntPtr.Zero)
+                {
+                    UnhookWindowsHookEx(hook);
+                    hook = IntPtr.Zero;
+                }
+                GC.KeepAlive(callback);
+                foreach (string transfer in transfers) RuntimeLog.Write("COMPLETE_FOCUS", transfer);
+            }
+        }
+
+        public static void Focus(string stage, IWpfTextView editor = null, IntPtr popup = default, IntPtr previous = default)
+        {
+            if (!FocusEnabled) return;
+            try
+            {
+                IntPtr focus = GetFocus();
+                IntPtr foreground = GetForegroundWindow();
+                uint foregroundThread = GetWindowThreadProcessId(foreground, out uint foregroundProcess);
+                bool editorOpen = editor != null && !editor.IsClosed;
+                RuntimeLog.Write("COMPLETE_FOCUS", stage
+                    + " view=" + (editor == null ? "-" : RuntimeHelpers.GetHashCode(editor).ToString("X"))
+                    + " aggregate=" + (editorOpen ? editor.HasAggregateFocus.ToString() : "-")
+                    + " keyboardWithin=" + (editorOpen ? editor.VisualElement.IsKeyboardFocusWithin.ToString() : "-")
+                    + " keyboardElement=" + (Keyboard.FocusedElement?.GetType().Name ?? "-")
+                    + " focus=" + Describe(focus, includeTitle: false)
+                    + " previous=" + Describe(previous, includeTitle: false)
+                    + " foreground=" + Describe(foreground, includeTitle: false)
+                    + " foregroundPid=" + foregroundProcess + " foregroundTid=" + foregroundThread
+                    + " popup=" + Describe(popup, includeTitle: false)
+                    + " popupOwnsFocus=" + (popup != IntPtr.Zero && focus != IntPtr.Zero && (focus == popup || IsChild(popup, focus))));
+            }
+            catch (Exception ex)
+            {
+                RuntimeLog.Write("COMPLETE_FOCUS", stage + " snapshotUnavailable=" + ex.GetType().Name);
+            }
+        }
 
         /// <summary>
         /// Writes one detailed autocomplete line.  Used for the four things the diagnostics page
@@ -106,11 +196,11 @@ namespace MSSQLTool.Completion
             foreach (SqlEditorDiagnostic diagnostic in context.Diagnostics ?? new List<SqlEditorDiagnostic>())
             {
                 if (index++ > 0) text.Append(", ");
-                text.Append(diagnostic.Code).Append(':').Append(Snippet(diagnostic.Message, 120));
+                text.Append(diagnostic.Code).Append(':').Append(Snippet(LogRedaction.RedactSql(diagnostic.Message), 120));
             }
             text.Append(']');
 
-            text.Append(" statementText=").Append(Quote(Snippet(context.CurrentStatement, 400)));
+            text.Append(" statementText=").Append(Quote(Snippet(LogRedaction.RedactSql(context.CurrentStatement), 400)));
             return text.ToString();
         }
 
@@ -183,15 +273,16 @@ namespace MSSQLTool.Completion
             }
         }
 
-        public static string Describe(IntPtr window)
+        public static string Describe(IntPtr window, bool includeTitle = true)
         {
             if (window == IntPtr.Zero) return "0";
             try
             {
-                var title = new StringBuilder(120);
-                GetWindowText(window, title, title.Capacity);
                 var cls = new StringBuilder(120);
                 GetClassName(window, cls, cls.Capacity);
+                if (!includeTitle) return "0x" + window.ToInt64().ToString("X") + "(" + cls + ")";
+                var title = new StringBuilder(120);
+                GetWindowText(window, title, title.Capacity);
                 return "0x" + window.ToInt64().ToString("X") + "(" + cls + ":'" + Shorten(title.ToString()) + "')";
             }
             catch (Exception)

@@ -435,13 +435,13 @@ namespace MSSQLTool
             return ci;
         }
 
-        public static ConnectionInfo GetCurrentConnectionInfo(bool inMaster = false)
+        public static ConnectionInfo GetCurrentConnectionInfo(bool inMaster = false, bool useMemo = true)
         {
             // Completion calls this several times per keystroke (request plus
             // posted callbacks) and each call walks COM objects and reflection.
             // A short-lived memo keeps those calls consistent and cheap without
             // masking real connection changes for longer than a keystroke burst.
-            if (!inMaster)
+            if (!inMaster && useMemo)
             {
                 ConnectionInfo memo = memoizedConnection;
                 if (memo != null && (DateTime.UtcNow - memoizedConnectionUtc).TotalMilliseconds < 250)

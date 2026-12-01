@@ -30,12 +30,12 @@ namespace MSSQLTool.Editor
             return AsteriskExpansionService.TryExpand(view);
         }
 
-        private static IVsTextView GetActiveView()
+        internal static IVsTextView GetActiveView(bool mustHaveFocus = true)
         {
             try
             {
                 var textManager = Package.GetGlobalService(typeof(SVsTextManager)) as IVsTextManager;
-                if (textManager != null && textManager.GetActiveView(1, null, out IVsTextView view) == VSConstants.S_OK)
+                if (textManager != null && textManager.GetActiveView(mustHaveFocus ? 1 : 0, null, out IVsTextView view) == VSConstants.S_OK)
                     return view;
             }
             catch (Exception) { }

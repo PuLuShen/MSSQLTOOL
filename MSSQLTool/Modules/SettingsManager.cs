@@ -392,7 +392,7 @@ ORDER BY sd.[name];
             {
                 bool saved = SettingsStore.Write(parameterName, parameterValue);
 
-                RegisterValueCache[parameterName] = parameterValue;
+                if (saved) RegisterValueCache[parameterName] = parameterValue;
                 return saved;
             }
             catch (Exception)
@@ -411,6 +411,11 @@ ORDER BY sd.[name];
         {
             RegisterValueCache.Clear();
             cachedFormatterOptions = null;
+            lock (colorSettingsCacheLock)
+            {
+                colorSettingsCache = null;
+                colorSettingsCacheUtc = DateTime.MinValue;
+            }
         }
 
         /// <summary>
@@ -423,6 +428,17 @@ ORDER BY sd.[name];
             if (string.IsNullOrEmpty(name)) return;
             if (value == null) RegisterValueCache.TryRemove(name, out string _);
             else RegisterValueCache[name] = value;
+
+            // The parsed colour settings are memoised separately, so an override of that value has
+            // to drop the snapshot as well.
+            if (string.Equals(name, "ColorSettings", StringComparison.OrdinalIgnoreCase))
+            {
+                lock (colorSettingsCacheLock)
+                {
+                    colorSettingsCache = null;
+                    colorSettingsCacheUtc = DateTime.MinValue;
+                }
+            }
         }
 
         public class SqlCompletionSettings
@@ -442,7 +458,7 @@ ORDER BY sd.[name];
             /// <summary>How many database snapshots stay resident; the least recently used is dropped.</summary>
             public int metadataCacheMaxDatabases = 4;
             public bool trustServerCertificate = true;
-            public bool useSquareBrackets = true;
+            public bool useSquareBrackets = false;
             public bool showObjectDetails = true;
         public bool preferRecentlyUsed = true;
             public bool enableColumnPicker = true;
@@ -456,6 +472,7 @@ ORDER BY sd.[name];
             /// caret position and the popup contents.  Off by default; it produces a lot of text, so it
             /// is a second switch on top of test mode.</summary>
             public bool detailedCompletionLog = false;
+            public bool completionFocusLog = false;
             public string aliasPrefixToIgnore = "tbl_,vw_";
             public string customAliases = string.Empty;
             /// <summary>Extra completion keywords, separated by ";" or new lines.  Lets a team add its own house style (for example "WITH (NOLOCK)" or internal prefixes) without a rebuild.</summary>
@@ -469,11 +486,11 @@ ORDER BY sd.[name];
             public string resultsPanelSize = string.Empty;
             /// <summary>Show the statistics panel automatically when the result grid is clicked.</summary>
             public bool resultsPanelAutoShow = false;
-            public int delayMilliseconds = 0;
+            public int delayMilliseconds = 100;
             /// <summary>How many rows the popup shows at once.  50 keeps the list readable and
             /// bounds the per-keystroke filtering cost; typing narrows it further.</summary>
             public int maximumItems = 50;
-            public CompletionCommitKey completionCommitKey = CompletionCommitKey.TabOrEnter;
+            public CompletionCommitKey completionCommitKey = CompletionCommitKey.Tab;
 
             /// <summary>Settings layout version; 0 means written before the commit key absorbed the Enter switch.</summary>
             public int settingsVersion;
@@ -512,6 +529,9 @@ ORDER BY sd.[name];
             public bool logResultGrid = true;
             /// <summary>Query templates and snippet insertion.</summary>
             public bool logQueryTemplates = true;
+            /// <summary>Editor decorations: related-token highlight, parenthesis matching and the
+            /// object-name hover preview.</summary>
+            public bool logHighlight = true;
 
             /// <summary>One switch per <see cref="LogModule"/>, in enum order.</summary>
             public bool[] ToArray()
@@ -519,7 +539,8 @@ ORDER BY sd.[name];
                 return new[]
                 {
                     logGeneral, logCompletion, logQueryTabs, logQueryTextHistory,
-                    logExecutionHistory, logMetadataCache, logResultGrid, logQueryTemplates
+                    logExecutionHistory, logMetadataCache, logResultGrid, logQueryTemplates,
+                    logHighlight
                 };
             }
 
@@ -535,6 +556,7 @@ ORDER BY sd.[name];
                     case LogModule.MetadataCache: logMetadataCache = enabled; break;
                     case LogModule.ResultGrid: logResultGrid = enabled; break;
                     case LogModule.QueryTemplates: logQueryTemplates = enabled; break;
+                    case LogModule.Highlight: logHighlight = enabled; break;
                 }
             }
         }
@@ -903,6 +925,12 @@ ORDER BY sd.[name];
             return SaveRegisterValue("QueryHistoryStorageMode", storageMode);
         }
 
+        internal static bool IsToolMenuEntryVisible(int id)
+            => GetRegisterValue("ToolMenuHidden." + id) != "1";
+
+        internal static bool SaveToolMenuEntryVisibility(int id, bool visible)
+            => SaveRegisterValue("ToolMenuHidden." + id, visible ? "0" : "1");
+
         public static string GetQueryHistoryShortcut()
         {
             string shortcut = GetRegisterValue("QueryHistoryShortcut");
@@ -911,7 +939,7 @@ ORDER BY sd.[name];
 
         public static bool SaveQueryHistoryShortcut(string shortcut)
         {
-            return SaveRegisterValue("QueryHistoryShortcut", shortcut ?? string.Empty);
+            return SaveRegisterValue("QueryHistoryShortcut", string.IsNullOrWhiteSpace(shortcut) ? "None" : shortcut);
         }
 
         public static string GetScriptObjectShortcut()
@@ -1055,6 +1083,129 @@ ORDER BY sd.[name];
             }
             catch
             {
+                return false;
+            }
+        }
+
+        // ------------------------------------------------------------------
+        // Colours (Colors settings page)
+        // ------------------------------------------------------------------
+
+        /// <summary>One colour entry: the user's colour plus its own switch.</summary>
+        public class ColorSettingEntry
+        {
+            public bool enabled = true;
+            /// <summary>"#RRGGBB", or empty to keep the built-in colour.</summary>
+            public string color = string.Empty;
+        }
+
+        /// <summary>
+        /// The colours picked on the Colors settings page, keyed by
+        /// <see cref="ColorSettingsCatalog"/> id.  Stored as one JSON value so an older build that
+        /// does not know a newer entry never leaves a profile half configured.
+        /// </summary>
+        public class ColorSettings
+        {
+            public int completionOpacityPercent = 100;
+
+            public Dictionary<string, ColorSettingEntry> entries =
+                new Dictionary<string, ColorSettingEntry>(StringComparer.OrdinalIgnoreCase);
+
+            public ColorSettingEntry Find(string id)
+            {
+                if (string.IsNullOrEmpty(id)) return null;
+                return entries != null && entries.TryGetValue(id, out ColorSettingEntry entry) ? entry : null;
+            }
+
+            /// <summary>Every catalog entry with its shipped colour and switch state.</summary>
+            public static ColorSettings CreateDefault()
+            {
+                var settings = new ColorSettings();
+                foreach (ColorSettingDefinition definition in ColorSettingsCatalog.All)
+                {
+                    settings.entries[definition.Id] = new ColorSettingEntry
+                    {
+                        enabled = definition.DefaultEnabled,
+                        color = definition.DefaultColor
+                    };
+                }
+                return settings;
+            }
+
+            /// <summary>
+            /// Adds entries a profile does not have yet, drops ids this build does not know and
+            /// turns unreadable colours into the default.  Safe to call more than once.
+            /// </summary>
+            public ColorSettings Normalize()
+            {
+                completionOpacityPercent = Math.Max(20, Math.Min(100, completionOpacityPercent));
+                if (entries == null)
+                    entries = new Dictionary<string, ColorSettingEntry>(StringComparer.OrdinalIgnoreCase);
+
+                var normalized = new Dictionary<string, ColorSettingEntry>(StringComparer.OrdinalIgnoreCase);
+                foreach (ColorSettingDefinition definition in ColorSettingsCatalog.All)
+                {
+                    entries.TryGetValue(definition.Id, out ColorSettingEntry saved);
+                    normalized[definition.Id] = new ColorSettingEntry
+                    {
+                        enabled = saved == null ? definition.DefaultEnabled : saved.enabled,
+                        color = saved == null
+                            ? definition.DefaultColor
+                            : ColorSettingsCatalog.NormalizeColor(saved.color)
+                    };
+                }
+
+                entries = normalized;
+                return this;
+            }
+        }
+
+        private static readonly object colorSettingsCacheLock = new object();
+        private static ColorSettings colorSettingsCache;
+        private static DateTime colorSettingsCacheUtc;
+
+        public static ColorSettings GetColorSettings()
+        {
+            lock (colorSettingsCacheLock)
+            {
+                if (colorSettingsCache != null && (DateTime.UtcNow - colorSettingsCacheUtc).TotalMilliseconds < CompletionCacheMilliseconds)
+                    return colorSettingsCache;
+            }
+
+            try
+            {
+                var parsed = JsonConvert.DeserializeObject<ColorSettings>(GetRegisterValue("ColorSettings"));
+                if (parsed != null)
+                {
+                    parsed.Normalize();
+                    lock (colorSettingsCacheLock) { colorSettingsCache = parsed; colorSettingsCacheUtc = DateTime.UtcNow; }
+                    return parsed;
+                }
+            }
+            catch (Exception ex)
+            {
+                MSSQLToolPackage._logger?.Debug(ex, "Could not read the colour settings.");
+            }
+
+            var fallback = ColorSettings.CreateDefault();
+            lock (colorSettingsCacheLock) { colorSettingsCache = fallback; colorSettingsCacheUtc = DateTime.UtcNow; }
+            return fallback;
+        }
+
+        public static bool SaveColorSettings(ColorSettings settings)
+        {
+            try
+            {
+                settings = (settings ?? ColorSettings.CreateDefault()).Normalize();
+                if (!SaveRegisterValue("ColorSettings", JsonConvert.SerializeObject(settings))) return false;
+
+                lock (colorSettingsCacheLock) { colorSettingsCache = settings; colorSettingsCacheUtc = DateTime.UtcNow; }
+                ColorSettingsRuntime.NotifyChanged();
+                return true;
+            }
+            catch (Exception ex)
+            {
+                MSSQLToolPackage._logger?.Debug(ex, "The colour settings could not be saved.");
                 return false;
             }
         }
@@ -1209,7 +1360,7 @@ ORDER BY sd.[name];
         {
             if (settings == null || settings.settingsVersion >= SqlCompletionSettings.CurrentSettingsVersion) return;
 
-            if (settings.completionCommitKey == CompletionCommitKey.Tab && settings.enterCommitsCompletion != false)
+            if (settings.completionCommitKey == CompletionCommitKey.Tab && settings.enterCommitsCompletion == true)
                 settings.completionCommitKey = CompletionCommitKey.TabOrEnter;
 
             // 3: the shipped list length dropped from 200 rows to 50.  A profile still holding the

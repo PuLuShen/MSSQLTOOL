@@ -8,6 +8,7 @@ namespace MSSQLTool
         public string Prefix { get; set; }
         public string Description { get; set; }
         public string Body { get; set; }
+        public string ImportSource { get; set; }
 
         public SnippetItem()
         {

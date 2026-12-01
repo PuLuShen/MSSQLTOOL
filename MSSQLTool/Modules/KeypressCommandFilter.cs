@@ -76,7 +76,7 @@ namespace MSSQLTool
                     || nCmdID == (uint)VSConstants.VSStd97CmdID.Redo))
             {
                 int editResult = nextCommandTarget?.Exec(ref cmdGroup, nCmdID, nCmdexecopt, pvaIn, pvaOut) ?? VSConstants.S_OK;
-                completionController.Request(false);
+                completionController.Dismiss("bulk edit");
                 return editResult;
             }
             if (cmdGroup == VSConstants.GUID_VSStandardCommandSet97 && nCmdID == (uint)VSConstants.VSStd97CmdID.ShellNavBackward && TryNavigateBack())
@@ -96,15 +96,26 @@ namespace MSSQLTool
                 if (completionController.HandleNavigation(nCmdID))
                     return VSConstants.S_OK;
 
+                if (nCmdID == (uint)VSConstants.VSStd2KCmdID.TAB
+                    && completionController.TryAdvanceSnippet((Keyboard.Modifiers & ModifierKeys.Shift) == ModifierKeys.Shift))
+                {
+                    completionController.Request(false);
+                    return VSConstants.S_OK;
+                }
+
+                if ((nCmdID == (uint)VSConstants.VSStd2KCmdID.TAB || nCmdID == (uint)VSConstants.VSStd2KCmdID.RETURN)
+                    && ShouldProcessSnippetKey(nCmdID) && TryReplaceSnippet(lineLeadingOnly: true))
+                {
+                    completionController.Dismiss("standalone snippet");
+                    completionController.Request(false);
+                    return VSConstants.S_OK;
+                }
+
                 // Tab is the default completion commit key; Enter can be enabled in the SQL
                 // completion settings.  When the popup is not visible TryCommit returns false, so
                 // Enter still inserts a newline and Tab still indents.
                 if (ShouldCommitCompletion(SettingsManager.GetSqlCompletionSettings().completionCommitKey, nCmdID)
-                    && completionController.TryCommit())
-                    return VSConstants.S_OK;
-
-                if (nCmdID == (uint)VSConstants.VSStd2KCmdID.TAB
-                    && completionController.TryAdvanceSnippet((Keyboard.Modifiers & ModifierKeys.Shift) == ModifierKeys.Shift))
+                    && completionController.TryCommit(nCmdID == (uint)VSConstants.VSStd2KCmdID.RETURN))
                     return VSConstants.S_OK;
 
                 // Ctrl+Space is also a configurable snippet expansion key. Give an
@@ -130,10 +141,25 @@ namespace MSSQLTool
 
                 if (nCmdID == (uint)VSConstants.VSStd2KCmdID.TYPECHAR || nCmdID == (uint)VSConstants.VSStd2KCmdID.BACKSPACE)
                 {
-                    if (nCmdID == (uint)VSConstants.VSStd2KCmdID.TYPECHAR && TryGetTypedCharacter(pvaIn, out char typedCharacter))
+                    if (nCmdID == (uint)VSConstants.VSStd2KCmdID.BACKSPACE && TryDeleteEmptyPair())
+                    {
+                        completionController.Request(false, true);
+                        return VSConstants.S_OK;
+                    }
+                    char typedCharacter = '\0';
+                    bool hasTypedCharacter = nCmdID == (uint)VSConstants.VSStd2KCmdID.TYPECHAR
+                        && TryGetTypedCharacter(pvaIn, out typedCharacter);
+                    if (hasTypedCharacter)
+                    {
                         completionController.TryCommitOnCharacter(typedCharacter);
+                        if (TryHandlePairedCharacter(typedCharacter))
+                        {
+                            completionController.Request(false);
+                            return VSConstants.S_OK;
+                        }
+                    }
                     int result = nextCommandTarget?.Exec(ref cmdGroup, nCmdID, nCmdexecopt, pvaIn, pvaOut) ?? VSConstants.S_OK;
-                    completionController.Request(false);
+                    completionController.Request(false, nCmdID == (uint)VSConstants.VSStd2KCmdID.BACKSPACE);
                     return result;
                 }
 
@@ -230,7 +256,7 @@ namespace MSSQLTool
             }
         }
 
-        private bool TryReplaceSnippet()
+        private bool TryReplaceSnippet(bool lineLeadingOnly = false)
         {
             if (textView.GetBuffer(out IVsTextLines textLines) != VSConstants.S_OK)
                 return false;
@@ -255,6 +281,8 @@ namespace MSSQLTool
 
             if (wordStart >= iColumn)
                 return false;
+            if (lineLeadingOnly && !IsStandaloneSnippet(lineText, wordStart, iColumn))
+                return false;
 
             string word = lineText.Substring(wordStart, iColumn - wordStart).Trim();
             if (string.IsNullOrEmpty(word))
@@ -264,15 +292,28 @@ namespace MSSQLTool
             if (!dict.TryGetValue(word, out SnippetItem snippet))
                 return false;
 
+            if (MSSQLTool.Editor.Vs2022.SqlEditorServices.TryGetSnapshot(textView, out var snapshot))
+            {
+                int offset = snapshot.GetLineFromLineNumber(iLine).Start.Position + iColumn;
+                SqlTextContext.ScanState(snapshot.GetText(0, offset), offset, out bool inside, out bool masked);
+                if (inside || masked) return false;
+            }
+
             var settings = SettingsManager.GetSnippetSettings();
-            var result = SnippetVariableProcessor.ProcessVariables(snippet.Body, settings.cursorMarker);
+            var connection = ScriptFactoryAccess.GetCurrentConnectionInfo();
+            var result = SnippetVariableProcessor.ProcessVariables(snippet.Body, settings.cursorMarker,
+                connection?.ServerName, connection?.Database, () => System.Windows.Clipboard.GetText());
             string newText = result.ProcessedText;
             int cursorOffset = result.CursorOffset;
 
             var indent = wordStart;
             if (indent > 0)
             {
-                newText = newText.Replace(Environment.NewLine, Environment.NewLine + new string(' ', indent));
+                string padding = new string(' ', indent);
+                if (cursorOffset >= 0)
+                    cursorOffset = newText.Substring(0, cursorOffset)
+                        .Replace(Environment.NewLine, Environment.NewLine + padding).Length;
+                newText = newText.Replace(Environment.NewLine, Environment.NewLine + padding);
             }
 
             IntPtr pNewText = Marshal.StringToHGlobalUni(newText);
@@ -293,6 +334,11 @@ namespace MSSQLTool
             SetCaretPosition(iLine, wordStart, newText, cursorOffset >= 0 ? cursorOffset : newText.Length);
             return true;
         }
+
+        internal static bool IsStandaloneSnippet(string line, int start, int end)
+            => !string.IsNullOrWhiteSpace(line.Substring(start, end - start))
+                && string.IsNullOrWhiteSpace(line.Substring(0, start))
+                && string.IsNullOrWhiteSpace(line.Substring(end));
 
         private void SetCaretPosition(int startLine, int startColumn, string text, int offset)
         {
@@ -365,6 +411,122 @@ namespace MSSQLTool
         {
             return snippetsEnabled && replaceKey == SettingsManager.SnippetReplaceKey.CtrlSpace && controlPressed
                 && explicitCompletionCommand;
+        }
+
+        /// <summary>
+        /// Inserts the matching half of SQL delimiters and leaves the caret between the pair.
+        /// Typing a closing half that is already immediately to the right only moves over it.
+        /// Quotes are paired only when they start a quoted value/identifier; inside an existing
+        /// quote the editor must still be able to insert SQL's doubled quote escape.
+        /// </summary>
+        private bool TryHandlePairedCharacter(char typedCharacter)
+        {
+            if (!TryGetPair(typedCharacter, out char closingCharacter, out bool isOpening)) return false;
+            if (textView.GetBuffer(out IVsTextLines lines) != VSConstants.S_OK
+                || textView.GetCaretPos(out int line, out int column) != VSConstants.S_OK
+                || lines.GetLengthOfLine(line, out int lineLength) != VSConstants.S_OK
+                || lines.GetLineText(line, 0, line, lineLength, out string lineText) != VSConstants.S_OK)
+                return false;
+
+            if (column > lineLength || !Editor.Vs2022.SqlEditorServices.TryGetSnapshot(textView, out var snapshot))
+                return false;
+            if (textView.GetSelection(out int startLine, out int startColumn, out int endLine, out int endColumn) != VSConstants.S_OK)
+                return false;
+            bool selection = startLine != endLine || startColumn != endColumn;
+            if (startLine > endLine || (startLine == endLine && startColumn > endColumn))
+            {
+                int swap = startLine; startLine = endLine; endLine = swap;
+                swap = startColumn; startColumn = endColumn; endColumn = swap;
+            }
+            int offset = snapshot.GetLineFromLineNumber(startLine).Start.Position + startColumn;
+            if (!selection && column < lineText.Length && lineText[column] == typedCharacter
+                && ConsumeClosing(snapshot, offset, typedCharacter))
+            {
+                textView.SetCaretPos(line, column + 1);
+                return true;
+            }
+            if (!isOpening) return false;
+            SqlTextContext.ScanState(snapshot.GetText(0, offset), offset, out bool inside, out _);
+            if (inside || (!selection && column < lineLength && char.IsLetterOrDigit(lineText[column]))) return false;
+            int endOffset = snapshot.GetLineFromLineNumber(endLine).Start.Position + endColumn;
+            string pair = typedCharacter + snapshot.GetText(offset, endOffset - offset) + closingCharacter;
+            IntPtr value = Marshal.StringToHGlobalUni(pair);
+            try
+            {
+                using (var edit = EditorEditTransaction.Begin(lines, "SQL paired delimiter"))
+                {
+                    if (lines.ReplaceLines(startLine, startColumn, endLine, endColumn, value, pair.Length, new TextSpan[1]) != VSConstants.S_OK)
+                        return false;
+                    edit.Complete();
+                }
+                if (Editor.Vs2022.SqlEditorServices.TryGetSnapshot(textView, out var updated))
+                    closingCharacters.Add(updated.CreateTrackingSpan(offset + pair.Length - 1, 1,
+                        Microsoft.VisualStudio.Text.SpanTrackingMode.EdgeExclusive));
+                textView.SetSelection(selection ? endLine : line, selection ? endColumn + (startLine == endLine ? 2 : 1) : column + 1,
+                    selection ? endLine : line, selection ? endColumn + (startLine == endLine ? 2 : 1) : column + 1);
+                return true;
+            }
+            finally { Marshal.FreeHGlobal(value); }
+        }
+
+        private readonly System.Collections.Generic.List<Microsoft.VisualStudio.Text.ITrackingSpan> closingCharacters
+            = new System.Collections.Generic.List<Microsoft.VisualStudio.Text.ITrackingSpan>();
+
+        private bool TryDeleteEmptyPair()
+        {
+            if (!Editor.Vs2022.SqlEditorServices.TryGetSnapshot(textView, out var snapshot)
+                || textView.GetCaretPos(out int line, out int column) != VSConstants.S_OK
+                || textView.GetSelection(out int a, out int b, out int c, out int d) != VSConstants.S_OK
+                || a != c || b != d || column <= 0 || column >= snapshot.GetLineFromLineNumber(line).Length
+                || textView.GetBuffer(out IVsTextLines lines) != VSConstants.S_OK) return false;
+            int offset = snapshot.GetLineFromLineNumber(line).Start.Position + column;
+            if (!TryGetPair(snapshot[offset - 1], out char closing, out bool opening) || !opening
+                || snapshot[offset] != closing || !ConsumeClosing(snapshot, offset, closing)) return false;
+            using (var edit = EditorEditTransaction.Begin(lines, "Delete SQL pair"))
+            {
+                if (lines.ReplaceLines(line, column - 1, line, column + 1, IntPtr.Zero, 0, new TextSpan[1]) != VSConstants.S_OK)
+                    return false;
+                edit.Complete();
+            }
+            textView.SetCaretPos(line, column - 1);
+            return true;
+        }
+
+        private bool ConsumeClosing(Microsoft.VisualStudio.Text.ITextSnapshot snapshot, int offset, char value)
+        {
+            for (int i = closingCharacters.Count - 1; i >= 0; i--)
+            {
+                var span = closingCharacters[i].GetSpan(snapshot);
+                if (span.Length == 0) { closingCharacters.RemoveAt(i); continue; }
+                if (span.Start.Position != offset || snapshot[offset] != value) continue;
+                closingCharacters.RemoveAt(i);
+                return true;
+            }
+            return false;
+        }
+
+        internal static bool TryGetPair(char value, out char closing, out bool isOpening)
+        {
+            isOpening = true;
+            switch (value)
+            {
+                case '(': closing = ')'; return true;
+                case '[': closing = ']'; return true;
+                case '\'': closing = '\''; return true;
+                case '"': closing = '"'; return true;
+                case ')': closing = ')'; isOpening = false; return true;
+                case ']': closing = ']'; isOpening = false; return true;
+                default: closing = '\0'; return false;
+            }
+        }
+
+        internal static bool IsInsideQuote(string lineText, int column, char quote)
+        {
+            if (string.IsNullOrEmpty(lineText) || column <= 0) return false;
+            int count = 0;
+            for (int i = 0; i < Math.Min(column, lineText.Length); i++)
+                if (lineText[i] == quote) count++;
+            return (count & 1) != 0;
         }
 
         private bool BeginGoToDefinition()
@@ -492,7 +654,9 @@ namespace MSSQLTool
             IntPtr focused = GetFocus();
             if (handle == IntPtr.Zero || focused == IntPtr.Zero || (focused != handle && !IsChild(handle, focused))) return;
             Guid group = VSConstants.VSStd2K;
-            nextCommandTarget.Exec(ref group, (uint)VSConstants.VSStd2KCmdID.CANCEL, 0, IntPtr.Zero, IntPtr.Zero);
+            CompletionTrace.Focus("native-completion.cancel.before");
+            try { nextCommandTarget.Exec(ref group, (uint)VSConstants.VSStd2KCmdID.CANCEL, 0, IntPtr.Zero, IntPtr.Zero); }
+            finally { CompletionTrace.Focus("native-completion.cancel.after"); }
         }
 
         [DllImport("user32.dll")]

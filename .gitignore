@@ -261,6 +261,7 @@ __pycache__/
 *.pyc
 
 # Local build instructions and regression test harness
+*_wpftmp.csproj
 /BUILD.zh-CN.md
 /MSSQLTool/RegressionTests/
 /local/

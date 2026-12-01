@@ -218,6 +218,7 @@ namespace MSSQLTool.Completion
                         Kind = (int)item.Kind,
                         IsSystem = item.IsSystem,
                         IsTableValuedFunction = item.IsTableValuedFunction,
+                        HasTrigger = item.HasTrigger,
                         IsExternal = item.IsExternal,
                         SynonymBaseObjectName = item.SynonymBaseObjectName,
                         EstimatedRowCount = item.EstimatedRowCount,
@@ -287,6 +288,7 @@ namespace MSSQLTool.Completion
                         Kind = (CompletionItemKind)dto.Kind,
                         IsSystem = dto.IsSystem,
                         IsTableValuedFunction = dto.IsTableValuedFunction,
+                        HasTrigger = dto.HasTrigger,
                         IsExternal = dto.IsExternal,
                         SynonymBaseObjectName = dto.SynonymBaseObjectName,
                         EstimatedRowCount = dto.EstimatedRowCount
@@ -371,6 +373,7 @@ namespace MSSQLTool.Completion
             public int Kind { get; set; }
             public bool IsSystem { get; set; }
             public bool IsTableValuedFunction { get; set; }
+            public bool HasTrigger { get; set; }
             public bool IsExternal { get; set; }
             public string SynonymBaseObjectName { get; set; }
             public long? EstimatedRowCount { get; set; }

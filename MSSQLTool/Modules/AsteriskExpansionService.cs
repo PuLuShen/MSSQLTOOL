@@ -54,6 +54,7 @@ namespace MSSQLTool
             public string SchemaName { get; set; }
             public string TableName { get; set; }
             public string Qualifier { get; set; }
+            public bool HasAlias { get; set; }
             public QueryExpression QueryExpression { get; set; }
         }
 
@@ -223,7 +224,8 @@ namespace MSSQLTool
                 if (columns.Count > 0) return columns;
                 return request.Select.AllowMetadataFallback
                     ? GetResultColumnsFromFmtOnly(connection, request.Select.MetadataStatementText, request.Select.TableQualifiersByName,
-                        string.IsNullOrWhiteSpace(request.Qualifier) && request.Select.Tables != null && request.Select.Tables.Count > 1)
+                        string.IsNullOrWhiteSpace(request.Qualifier) && request.Select.Tables != null
+                            && (request.Select.Tables.Count > 1 || request.Select.Tables.Any(table => table.HasAlias)))
                     : columns;
             }
         }
@@ -658,7 +660,7 @@ namespace MSSQLTool
             }
 
             if (string.IsNullOrWhiteSpace(typedQualifier))
-                ApplyQualifiers(result, BuildQualifierMap(targetTables), targetTables.Count > 1);
+                ApplyQualifiers(result, BuildQualifierMap(targetTables), targetTables.Count > 1 || targetTables.Any(table => table.HasAlias));
 
             return result;
         }
@@ -946,7 +948,8 @@ namespace MSSQLTool
                     DatabaseName = count >= 3 ? identifiers[count - 3].Value : null,
                     SchemaName = count >= 2 ? identifiers[count - 2].Value : null,
                     TableName = tableName,
-                    Qualifier = !string.IsNullOrWhiteSpace(alias) ? alias + "." : EscapeIdentifier(tableName) + "."
+                    HasAlias = !string.IsNullOrWhiteSpace(alias),
+                    Qualifier = !string.IsNullOrWhiteSpace(alias) ? EscapeIdentifier(alias) + "." : EscapeIdentifier(tableName) + "."
                 });
                 return;
             }
@@ -961,7 +964,8 @@ namespace MSSQLTool
                 result.Add(new TableInfo
                 {
                     TableName = tableName,
-                    Qualifier = !string.IsNullOrWhiteSpace(alias) ? alias + "." : EscapeIdentifier(tableName) + "."
+                    HasAlias = !string.IsNullOrWhiteSpace(alias),
+                    Qualifier = !string.IsNullOrWhiteSpace(alias) ? EscapeIdentifier(alias) + "." : EscapeIdentifier(tableName) + "."
                 });
                 return;
             }
@@ -975,7 +979,8 @@ namespace MSSQLTool
                 result.Add(new TableInfo
                 {
                     TableName = alias,
-                    Qualifier = alias + ".",
+                    HasAlias = true,
+                    Qualifier = EscapeIdentifier(alias) + ".",
                     QueryExpression = derivedTable.QueryExpression
                 });
                 return;

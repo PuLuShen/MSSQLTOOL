@@ -52,6 +52,7 @@ namespace MSSQLTool
         private static readonly Stopwatch SessionClock = Stopwatch.StartNew();
         private static int enabled;
         private static int detailed;
+        private static int completionFocus;
 
         static RuntimeLog()
         {
@@ -62,6 +63,7 @@ namespace MSSQLTool
                 SettingsManager.SqlCompletionSettings settings = SettingsManager.GetSqlCompletionSettings();
                 enabled = settings?.testMode == true ? 1 : 0;
                 detailed = settings?.detailedCompletionLog == true ? 1 : 0;
+                completionFocus = settings?.completionFocusLog == true ? 1 : 0;
             }
             catch (Exception) { enabled = 0; detailed = 0; }
         }
@@ -103,6 +105,12 @@ namespace MSSQLTool
 
         /// <summary>The detailed completion log only writes while test mode is on as well.</summary>
         public static bool DetailedEnabled => Enabled && Detailed;
+
+        public static bool CompletionFocus
+        {
+            get => Volatile.Read(ref completionFocus) == 1;
+            set => Volatile.Write(ref completionFocus, value ? 1 : 0);
+        }
 
         /// <summary>Elapsed time since the extension loaded, used to correlate a user action with the
         /// keystrokes the completion pipeline saw.</summary>

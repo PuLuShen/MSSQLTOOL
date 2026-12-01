@@ -24,7 +24,10 @@ namespace MSSQLTool
         /// <summary>Result grid and its analytics panel.</summary>
         ResultGrid = 6,
         /// <summary>Query templates and snippet insertion.</summary>
-        QueryTemplates = 7
+        QueryTemplates = 7,
+        /// <summary>Editor decorations over the text: related-token highlight, parenthesis
+        /// matching and the object-name hover preview.</summary>
+        Highlight = 8
     }
 
     /// <summary>
@@ -46,11 +49,30 @@ namespace MSSQLTool
 
         /// <summary>Maps a class to its module.  Unknown classes belong to <see cref="LogModule.General"/>.</summary>
         internal static LogModule Classify(Type type)
-        {
-            if (type == null) return LogModule.General;
+            => type == null ? LogModule.General : ClassifyName(type.Namespace ?? string.Empty, type.Name ?? string.Empty);
 
-            string ns = type.Namespace ?? string.Empty;
-            string name = type.Name ?? string.Empty;
+        /// <summary>
+        /// The same decision from the type's namespace and name.  Used by tests, which must not
+        /// load the SSMS editor assemblies just to classify a class that implements a VS interface.
+        /// </summary>
+        internal static LogModule ClassifyName(string ns, string name)
+        {
+            ns = ns ?? string.Empty;
+            name = name ?? string.Empty;
+
+            // Editor decorations have their own switch and are logged in detail: which token the
+            // caret is on, which tokens it relates to, the statement context, the colours, and
+            // what the hover preview resolved.  Checked before the namespace rules below because
+            // the preview service lives in the completion namespace.
+            if (name.StartsWith("RelatedHighlight", StringComparison.Ordinal)
+                || name.StartsWith("SqlRelatedHighlight", StringComparison.Ordinal)
+                || name.StartsWith("SqlPromptHighlight", StringComparison.Ordinal)
+                || name.StartsWith("BraceMatch", StringComparison.Ordinal)
+                || name.StartsWith("SqlBraceMatch", StringComparison.Ordinal)
+                || name.StartsWith("SqlBracketMatcher", StringComparison.Ordinal)
+                || name.StartsWith("SqlObjectPreview", StringComparison.Ordinal)
+                || name.StartsWith("SqlObjectNameFinder", StringComparison.Ordinal))
+                return LogModule.Highlight;
 
             if (ns.StartsWith("MSSQLTool.QueryTabs", StringComparison.Ordinal)) return LogModule.QueryTabs;
             if (ns.StartsWith("MSSQLTool.QueryTemplates", StringComparison.Ordinal)) return LogModule.QueryTemplates;
@@ -126,7 +148,7 @@ namespace MSSQLTool
     /// </summary>
     internal static class ModuleLogSettings
     {
-        public const int ModuleCount = 8;
+        public const int ModuleCount = 9;
         public const int AllModulesMask = (1 << ModuleCount) - 1;
 
         private static int enabledMask = AllModulesMask;
@@ -156,6 +178,7 @@ namespace MSSQLTool
             if (settings.logMetadataCache) mask |= MaskOf(LogModule.MetadataCache);
             if (settings.logResultGrid) mask |= MaskOf(LogModule.ResultGrid);
             if (settings.logQueryTemplates) mask |= MaskOf(LogModule.QueryTemplates);
+            if (settings.logHighlight) mask |= MaskOf(LogModule.Highlight);
 
             Volatile.Write(ref enabledMask, mask);
         }

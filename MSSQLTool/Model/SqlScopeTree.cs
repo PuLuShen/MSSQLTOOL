@@ -86,6 +86,8 @@ namespace MSSQLTool.Model
                     int close = FindMatchingParen(tokens, next, last);
                     if (close < 0) continue;
                     int aliasIndex = NextSignificant(tokens, close + 1, last);
+                    if (aliasIndex >= 0 && tokens[aliasIndex].Is("AS"))
+                        aliasIndex = NextSignificant(tokens, aliasIndex + 1, last);
                     string alias = aliasIndex >= 0 && tokens[aliasIndex].Kind == SqlTokenKind.Identifier
                         ? SqlTokenizer.Unquote(tokens[aliasIndex])
                         : null;
@@ -100,11 +102,8 @@ namespace MSSQLTool.Model
                         AliasLength = aliasIndex >= 0 ? tokens[aliasIndex].Length : 0
                     });
                     // "FROM (SELECT ...) AS x, dbo.T t" declares t as well; keep reading the list.
-                    int afterSource = aliasIndex;
-                    if (aliasIndex >= 0 && tokens[aliasIndex].Is("AS"))
-                        afterSource = NextSignificant(tokens, aliasIndex + 1, last);
-                    if (token.Is("FROM") && afterSource >= 0)
-                        CollectCommaSeparatedSources(tokens, first, last, tree, afterSource);
+                    if (token.Is("FROM") && alias != null)
+                        CollectCommaSeparatedSources(tokens, first, last, tree, aliasIndex);
                     continue;
                 }
 
@@ -278,6 +277,38 @@ namespace MSSQLTool.Model
             return Sources.Where(s => s.Depth <= depth).ToList();
         }
 
+        internal IReadOnlyList<SqlSource> ReferenceSourcesAt(int offset)
+        {
+            var ordered = Sources.Where(source => source.Block == BlockOf(offset)).OrderBy(source => source.Start).ToList();
+            if (ordered.Count == 0) return ordered;
+
+            var containing = new Stack<int>();
+            var declaredIn = new Dictionary<SqlSource, int>();
+            var caretScopes = new HashSet<int>();
+            int sourceIndex = 0;
+            for (int i = firstToken; i < tokens.Count && tokens[i].Start < End; i++)
+            {
+                SqlToken token = tokens[i];
+                if (token.Start >= offset && caretScopes.Count == 0)
+                {
+                    caretScopes.UnionWith(containing);
+                    caretScopes.Add(-1);
+                }
+                while (sourceIndex < ordered.Count && ordered[sourceIndex].Start <= token.Start)
+                    declaredIn[ordered[sourceIndex++]] = containing.Count == 0 ? -1 : containing.Peek();
+                if (sourceIndex == ordered.Count && caretScopes.Count > 0) break;
+
+                if (token.Text == "(") containing.Push(token.Start);
+                if (token.Text == ")" && containing.Count > 0) containing.Pop();
+            }
+            if (caretScopes.Count == 0)
+            {
+                caretScopes.UnionWith(containing);
+                caretScopes.Add(-1);
+            }
+            return ordered.Where(source => declaredIn.TryGetValue(source, out int parent) && caretScopes.Contains(parent)).ToList();
+        }
+
         /// <summary>
         /// Sources declared by the query block that actually owns this offset.  VisibleAt also
         /// returns outer scopes because a correlated subquery may reference them, but a SELECT *
@@ -335,7 +366,7 @@ namespace MSSQLTool.Model
             if (string.IsNullOrEmpty(source.Alias) && string.IsNullOrEmpty(source.ObjectName)) return;
             foreach (SqlSource existing in tree.Sources)
             {
-                if (existing.Depth == source.Depth
+                if (existing.Start == source.Start
                     && string.Equals(existing.Alias, source.Alias, StringComparison.OrdinalIgnoreCase)
                     && string.Equals(existing.ObjectName, source.ObjectName, StringComparison.OrdinalIgnoreCase))
                     return;

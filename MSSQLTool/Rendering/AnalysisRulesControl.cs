@@ -14,7 +14,7 @@ namespace MSSQLTool.Rendering
     /// </summary>
     internal sealed class AnalysisRulesControl : UserControl
     {
-        private static readonly string[] SeverityChoices =
+        private readonly string[] severityChoices =
         {
             LocalizationManager.T("Default"),
             LocalizationManager.T("Error"),
@@ -30,7 +30,7 @@ namespace MSSQLTool.Rendering
         private readonly DataGridView grid;
         private AnalysisSettings working = new AnalysisSettings();
 
-        public AnalysisRulesControl()
+        public AnalysisRulesControl(bool showEditorOptions = true)
         {
             Dock = DockStyle.Fill;
             Font = SystemFonts.MessageBoxFont;
@@ -121,11 +121,12 @@ namespace MSSQLTool.Rendering
                 FlatStyle = FlatStyle.Flat,
                 DisplayStyle = DataGridViewComboBoxDisplayStyle.ComboBox,
                 SortMode = DataGridViewColumnSortMode.NotSortable,
-                DataSource = SeverityChoices
+                DataSource = severityChoices
             });
 
             Controls.Add(grid);
             Controls.Add(top);
+            top.Visible = showEditorOptions;
 
             grid.CurrentCellDirtyStateChanged += (_, __) =>
             {
@@ -152,7 +153,7 @@ namespace MSSQLTool.Rendering
                 bool on = !working.IsRuleDisabled(rule.Id)
                     && (rule.EnabledByDefault || working.SeverityOverride(rule.Id) != null);
                 string text = (LocalizationManager.IsChinese ? rule.TitleZh : rule.TitleEn) + "  (" + rule.Id + ")";
-                int index = grid.Rows.Add(on, text, rule.Category, SeverityChoices[IndexOfSeverity(rule, working)]);
+                int index = grid.Rows.Add(on, text, LocalizationManager.T(rule.Category), severityChoices[IndexOfSeverity(rule, working)]);
                 grid.Rows[index].Tag = rule;
             }
         }
@@ -163,6 +164,7 @@ namespace MSSQLTool.Rendering
         /// <summary>Builds the settings the grid describes, without touching the registry.</summary>
         public AnalysisSettings Collect()
         {
+            grid.EndEdit();
             var result = new AnalysisSettings
             {
                 enabled = enabled.Checked,
@@ -177,7 +179,7 @@ namespace MSSQLTool.Rendering
                 var rule = row.Tag as RuleDefinition;
                 if (rule == null) continue;
                 bool on = row.Cells["Enabled"].Value is bool value && value;
-                int severity = Array.IndexOf(SeverityChoices, Convert.ToString(row.Cells["Severity"].Value));
+                int severity = Array.IndexOf(severityChoices, Convert.ToString(row.Cells["Severity"].Value));
                 if (severity < 0) severity = 0;
 
                 if (!on || severity == 4)

@@ -277,14 +277,26 @@ namespace MSSQLTool
         {
             using (var dialog = new System.Windows.Forms.FolderBrowserDialog())
             {
-                dialog.Description = "Select legacy snippets folder (.sql files)";
+                dialog.Description = "Select a folder with .sql or .sqlpromptsnippet files";
                 dialog.ShowNewFolderButton = false;
 
                 if (dialog.ShowDialog() == System.Windows.Forms.DialogResult.OK)
                 {
-                    SnippetService.ImportFromLegacyFolder(dialog.SelectedPath);
-                    LoadSnippets();
-                    LocalizedMessageBox.Show("Import completed.", "Snippet Manager", MessageBoxButton.OK, MessageBoxImage.Information);
+                    try
+                    {
+                        if (SnippetService.ImportFromLegacyFolder(dialog.SelectedPath, (items, conflicts) =>
+                        {
+                            string preview = string.Join(Environment.NewLine, items.Take(10).Select(item => item.Prefix + " — " + item.Description));
+                            string skipped = string.Join(", ", conflicts.Take(10));
+                            string message = $"Ready to import: {items.Count}\n{preview}\n\nDuplicate shortcuts skipped: {conflicts.Count}\n{skipped}";
+                            return LocalizedMessageBox.Show(message, "Snippet Manager", MessageBoxButton.OKCancel, MessageBoxImage.Information) == MessageBoxResult.OK;
+                        }))
+                            LoadSnippets();
+                    }
+                    catch (Exception ex) when (ex is System.IO.IOException || ex is UnauthorizedAccessException || ex is System.Xml.XmlException)
+                    {
+                        LocalizedMessageBox.Show(ex.Message, "Snippet Manager", MessageBoxButton.OK, MessageBoxImage.Warning);
+                    }
                 }
             }
         }

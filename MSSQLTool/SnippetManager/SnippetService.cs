@@ -12,6 +12,15 @@ namespace MSSQLTool
         private static List<SnippetItem> _snippets = new List<SnippetItem>();
         private static Dictionary<string, SnippetItem> _snippetDictionary = new Dictionary<string, SnippetItem>(StringComparer.OrdinalIgnoreCase);
         private static bool _loaded = false;
+        private static int _revision;
+        internal static int Revision
+        {
+            get
+            {
+                EnsureLoaded();
+                return System.Threading.Volatile.Read(ref _revision);
+            }
+        }
 
         public static string SnippetFilePath
         {
@@ -93,14 +102,24 @@ namespace MSSQLTool
 
         public static void ImportFromLegacyFolder(string folderPath)
         {
+            ImportFromLegacyFolder(folderPath, null);
+        }
+
+        internal static bool ImportFromLegacyFolder(string folderPath, Func<IReadOnlyList<SnippetItem>, IReadOnlyList<string>, bool> confirm)
+        {
             if (string.IsNullOrEmpty(folderPath) || !Directory.Exists(folderPath))
-                return;
+                return false;
 
             EnsureLoaded();
             lock (_lock)
             {
                 var existingPrefixes = new HashSet<string>(_snippets.Select(s => s.Prefix), StringComparer.OrdinalIgnoreCase);
-                var files = Directory.EnumerateFiles(folderPath, "*.sql");
+                var files = Directory.EnumerateFiles(folderPath)
+                    .Where(file => string.Equals(Path.GetExtension(file), ".sql", StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(Path.GetExtension(file), ".sqlpromptsnippet", StringComparison.OrdinalIgnoreCase))
+                    .OrderBy(file => file, StringComparer.OrdinalIgnoreCase);
+                var imported = new List<SnippetItem>(_snippets);
+                var conflicts = new List<string>();
 
                 foreach (var file in files)
                 {
@@ -109,16 +128,42 @@ namespace MSSQLTool
                         continue;
 
                     string prefix = Path.GetFileNameWithoutExtension(fi.Name);
-                    if (existingPrefixes.Contains(prefix))
+                    string description = prefix;
+                    string body;
+                    if (string.Equals(fi.Extension, ".sqlpromptsnippet", StringComparison.OrdinalIgnoreCase))
+                    {
+                        var xml = new System.Xml.XmlDocument { XmlResolver = null };
+                        using (var reader = System.Xml.XmlReader.Create(file, new System.Xml.XmlReaderSettings
+                        {
+                            DtdProcessing = System.Xml.DtdProcessing.Prohibit,
+                            MaxCharactersInDocument = 1024 * 1024
+                        }))
+                            xml.Load(reader);
+                        prefix = xml.DocumentElement?.SelectSingleNode("*[local-name()='Shortcut']")?.InnerText.Trim();
+                        description = xml.DocumentElement?.SelectSingleNode("*[local-name()='Description']")?.InnerText;
+                        body = xml.DocumentElement?.SelectSingleNode("*[local-name()='Code']")?.InnerText;
+                        body = body?.Replace("$CURSOR$", "${0}");
+                    }
+                    else
+                    {
+                        body = File.ReadAllText(fi.FullName);
+                    }
+                    if (string.IsNullOrWhiteSpace(prefix) || string.IsNullOrWhiteSpace(body))
                         continue;
-
-                    string body = File.ReadAllText(fi.FullName);
-                    _snippets.Add(new SnippetItem(prefix, prefix, body));
-                    existingPrefixes.Add(prefix);
+                    if (!existingPrefixes.Add(prefix))
+                    {
+                        conflicts.Add(prefix);
+                        continue;
+                    }
+                    imported.Add(new SnippetItem(prefix, description ?? prefix, body) { ImportSource = fi.Name });
                 }
 
-                SaveToFile(_snippets);
+                if (confirm != null && !confirm(imported.Skip(_snippets.Count).ToList(), conflicts)) return false;
+                if (imported.Count == _snippets.Count) return false;
+                SaveToFile(imported);
+                _snippets = imported;
                 RebuildDictionary();
+                return true;
             }
         }
 
@@ -150,6 +195,7 @@ namespace MSSQLTool
                     _snippetDictionary[snippet.Prefix] = snippet;
                 }
             }
+            System.Threading.Interlocked.Increment(ref _revision);
         }
 
         private static List<SnippetItem> LoadFromFile()

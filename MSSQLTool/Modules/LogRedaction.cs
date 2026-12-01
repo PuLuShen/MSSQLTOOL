@@ -90,6 +90,78 @@ namespace MSSQLTool
             @"(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?=:\d{1,5}\b)",
             RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
+        // ------------------------------------------------------------------
+        // Free text from the editor (statement excerpts, inserted text, tooltips) needs its own
+        // pass: a completion report only needs the *shape* of a statement, never the values the
+        // user typed into it.  Literals, comments, long numbers, e-mail addresses, GUIDs and
+        // binary blobs are replaced before the text reaches a log line.
+        // ------------------------------------------------------------------
+        private static readonly Regex SqlStringLiteral = new Regex(
+            @"(?<prefix>[Nn])?'(?:''|[^'\r\n])*(?:'|(?=\r|\n|$))",
+            RegexOptions.Compiled | RegexOptions.CultureInvariant);
+
+        private static readonly Regex SqlBlockComment = new Regex(
+            @"/\*.*?\*/",
+            RegexOptions.Compiled | RegexOptions.CultureInvariant | RegexOptions.Singleline);
+
+        private static readonly Regex SqlLineComment = new Regex(
+            @"--[^\r\n]*",
+            RegexOptions.Compiled | RegexOptions.CultureInvariant);
+
+        private static readonly Regex SqlGuid = new Regex(
+            @"(?<![0-9A-Za-z])[0-9A-Fa-f]{8}-(?:[0-9A-Fa-f]{4}-){3}[0-9A-Fa-f]{12}(?![0-9A-Za-z])",
+            RegexOptions.Compiled | RegexOptions.CultureInvariant);
+
+        private static readonly Regex SqlBinary = new Regex(
+            @"\b0[xX][0-9A-Fa-f]{8,}\b",
+            RegexOptions.Compiled | RegexOptions.CultureInvariant);
+
+        private static readonly Regex EmailAddress = new Regex(
+            @"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}",
+            RegexOptions.Compiled | RegexOptions.CultureInvariant);
+
+        // Phone and account numbers are digit runs that a separator may break up.  Six digits is
+        // the shortest identifier worth masking; smaller numbers are usually counts and sizes.
+        private static readonly Regex LongNumber = new Regex(
+            @"(?<![A-Za-z0-9_@#$])\d{6,}(?![A-Za-z0-9_])",
+            RegexOptions.Compiled | RegexOptions.CultureInvariant);
+
+        private static readonly Regex SeparatedNumber = new Regex(
+            @"(?<!\d)\+?\d{1,4}[\s-]\d{3,4}[\s-]\d{3,4}(?:[\s-]\d{2,4})?(?!\d)",
+            RegexOptions.Compiled | RegexOptions.CultureInvariant);
+
+        /// <summary>
+        /// Masks the sensitive values of a SQL snippet or tooltip text: string literals, comments,
+        /// long or separated numbers, e-mail addresses, GUIDs and binary blobs.  Keywords and
+        /// identifiers are kept — a completion report has to say which table and column were
+        /// offered — but the data the user typed into the statement never reaches the log.
+        /// <para>The masking is idempotent: an already masked placeholder contains no quote and
+        /// no long digit run, so a second pass leaves it alone.</para>
+        /// </summary>
+        public static string RedactSql(string text)
+        {
+            if (string.IsNullOrEmpty(text)) return text ?? string.Empty;
+
+            string result = SqlBlockComment.Replace(text, "/*<comment>*/");
+            result = SqlLineComment.Replace(result, "--<comment>");
+            result = SqlStringLiteral.Replace(result, RedactSqlLiteral);
+            result = SqlGuid.Replace(result, "<guid>");
+            result = EmailAddress.Replace(result, "<email>");
+            result = SqlBinary.Replace(result, "<binary>");
+            result = SeparatedNumber.Replace(result, "<number>");
+            result = LongNumber.Replace(result, "<number>");
+            return result;
+        }
+
+        private static string RedactSqlLiteral(Match match)
+        {
+            string prefix = match.Groups["prefix"].Success ? match.Groups["prefix"].Value : string.Empty;
+            // Keep the shape the user actually has: a literal that is still being typed stays open.
+            bool closed = match.Value.Length > prefix.Length + 1
+                && match.Value[match.Value.Length - 1] == '\'';
+            return prefix + "'<literal>" + (closed ? "'" : string.Empty);
+        }
+
         /// <summary>Masks connection details in one line of text.  Null and empty text is returned as is.</summary>
         public static string Redact(string text)
         {

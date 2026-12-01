@@ -33,6 +33,7 @@ namespace MSSQLTool
         private bool updateResultSubscribed;
         private ObservableCollection<SettingsManager.ConnectionColorRule> _connectionColorRules;
         private SettingsManager.ConnectionColorRule _editingConnectionColorRule;
+        private ObservableCollection<ColorSettingRow> _colorSettingRows;
         private readonly Dictionary<TabItem, Visibility> _defaultTabVisibilities = new Dictionary<TabItem, Visibility>();
 
         /// <summary>The formatting profile currently edited by the Code Format page.</summary>
@@ -82,11 +83,14 @@ as select 1;
         public SettingsWindowControl()
         {
             this.InitializeComponent();
+            AnalysisRulesHost.Child = new MSSQLTool.Rendering.AnalysisRulesControl(showEditorOptions: false);
 
             _connectionColorRules = new ObservableCollection<SettingsManager.ConnectionColorRule>();
             ConnectionColorRulesListView.ItemsSource = _connectionColorRules;
             UpdateConnectionColorRuleButtons();
             SetConnectionColorRulesDirty(false);
+
+            InitializeColorSettings();
 
             _themeController = new ToolWindowThemeController(this, ApplyThemeBrushResources);
 
@@ -169,6 +173,19 @@ as select 1;
             LocalizationManager.SetLanguage(language);
             LocalizationManager.Apply(this);
             ShellLocalization.Apply();
+            PopulateToolMenuTable();
+            LoadRecentCompletions();
+            var previousRules = (MSSQLTool.Rendering.AnalysisRulesControl)AnalysisRulesHost.Child;
+            var rules = new MSSQLTool.Rendering.AnalysisRulesControl(showEditorOptions: false);
+            rules.LoadFrom(previousRules.Collect());
+            AnalysisRulesHost.Child = rules;
+            previousRules.Dispose();
+
+            // The row captions are bound values, so they are translated by hand.
+            if (_colorSettingRows != null)
+            {
+                foreach (ColorSettingRow row in _colorSettingRows) row.RaiseAll();
+            }
         }
 
         private void LoadSavedSettings()
@@ -177,7 +194,7 @@ as select 1;
             {
 
                 UiLanguageSelector.SelectedValue = SettingsManager.GetUiLanguage();
-                ScriptObjectShortcut.Text = SettingsManager.GetScriptObjectShortcut();
+                PopulateToolMenuTable();
 
                 var completionSettings = SettingsManager.GetSqlCompletionSettings();
                 UseSqlCompletion.IsChecked = completionSettings.enabled;
@@ -218,6 +235,7 @@ as select 1;
                 UpdateUpdateStatus();
 
                 LoadConnectionColorRules();
+                LoadColorSettings();
 
                 RefreshStoragePage();
                 LoadEditorBackgroundSettings();
@@ -293,16 +311,74 @@ as select 1;
         }
 
 
+        private IReadOnlyList<CompletionUsageEntry> recentCompletions = Array.Empty<CompletionUsageEntry>();
+
         private void LoadRecentCompletions()
         {
             try
             {
-                CompletionRecentList.ItemsSource = CompletionUsageStore.Snapshot();
+                recentCompletions = CompletionUsageStore.Snapshot();
             }
             catch (Exception)
             {
-                CompletionRecentList.ItemsSource = null;
+                recentCompletions = Array.Empty<CompletionUsageEntry>();
             }
+
+            PopulateRecentCompletionFilter(RecentCompletionKind, "All types", recentCompletions.Select(entry => entry.Kind));
+            PopulateRecentCompletionFilter(RecentCompletionScope, "All scopes", recentCompletions.Select(entry => entry.Scope));
+            RecentSuggestionColumn.Header = LocalizationManager.T("Suggestion");
+            RecentKindColumn.Header = LocalizationManager.T("Type");
+            RecentScopeColumn.Header = LocalizationManager.T("Scope");
+            RecentCountColumn.Header = LocalizationManager.T("Uses");
+            RecentTimeColumn.Header = LocalizationManager.T("Last used");
+            RecentCompletionFilter_Changed(this, null);
+        }
+
+        private static void PopulateRecentCompletionFilter(ComboBox filter, string allLabel, IEnumerable<string> values)
+        {
+            string selected = (filter.SelectedItem as ComboBoxItem)?.Tag as string;
+            filter.Items.Clear();
+            filter.Items.Add(new ComboBoxItem { Content = LocalizationManager.T(allLabel) });
+            int selectedIndex = 0;
+            foreach (string value in values.Where(value => !string.IsNullOrWhiteSpace(value))
+                         .Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(value => value, StringComparer.CurrentCultureIgnoreCase))
+            {
+                int index = filter.Items.Add(new ComboBoxItem { Content = value, Tag = value });
+                if (string.Equals(value, selected, StringComparison.OrdinalIgnoreCase)) selectedIndex = index;
+            }
+            filter.SelectedIndex = selectedIndex;
+        }
+
+        private void RecentCompletionFilter_Changed(object sender, RoutedEventArgs e)
+        {
+            if (RecentCompletionStatus == null) return;
+            string kind = (RecentCompletionKind.SelectedItem as ComboBoxItem)?.Tag as string;
+            string scope = (RecentCompletionScope.SelectedItem as ComboBoxItem)?.Tag as string;
+            string[] terms = RecentCompletionSearch.Text.Split((char[])null, StringSplitOptions.RemoveEmptyEntries);
+            var matches = recentCompletions.Where(entry =>
+                (kind == null || string.Equals(kind, entry.Kind, StringComparison.OrdinalIgnoreCase))
+                && (scope == null || string.Equals(scope, entry.Scope, StringComparison.OrdinalIgnoreCase))
+                && terms.All(term => ContainsRecentCompletionTerm(entry.Display, term)
+                    || ContainsRecentCompletionTerm(entry.Kind, term) || ContainsRecentCompletionTerm(entry.Scope, term)));
+            var sorted = RecentCompletionSort.SelectedIndex == 1
+                ? matches.OrderByDescending(entry => entry.Count).ThenByDescending(entry => entry.LastUsedUtc)
+                : matches.OrderByDescending(entry => entry.LastUsedUtc).ThenByDescending(entry => entry.Count);
+            var rows = sorted.ToList();
+            var previousSelection = CompletionRecentList.SelectedItem;
+            CompletionRecentList.ItemsSource = rows;
+            CompletionRecentList.SelectedItem = previousSelection;
+            RecentCompletionStatus.Text = LocalizationManager.Format("{0} of {1} suggestions", rows.Count, recentCompletions.Count);
+        }
+
+        private static bool ContainsRecentCompletionTerm(string value, string term)
+            => value?.IndexOf(term, StringComparison.OrdinalIgnoreCase) >= 0;
+
+        private void ClearRecentCompletionFilters_Click(object sender, RoutedEventArgs e)
+        {
+            RecentCompletionSearch.Clear();
+            RecentCompletionKind.SelectedIndex = 0;
+            RecentCompletionScope.SelectedIndex = 0;
+            RecentCompletionSort.SelectedIndex = 0;
         }
 
         private void Button_RemoveRecentCompletion_Click(object sender, RoutedEventArgs e)
@@ -316,6 +392,9 @@ as select 1;
 
         private void Button_ClearRecentCompletions_Click(object sender, RoutedEventArgs e)
         {
+            if (LocalizedMessageBox.Show("Clear all suggestion history, including entries hidden by filters?",
+                    "Recently used suggestions", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes)
+                return;
             CompletionUsageStore.Clear();
             LoadRecentCompletions();
         }
@@ -341,6 +420,7 @@ as select 1;
             AnalysisSquiggles.IsChecked = settings.showSquiggles;
             AnalysisInfoSquiggles.IsChecked = settings.showInfoSquiggles;
             AnalysisHover.IsChecked = settings.showHover;
+            ((MSSQLTool.Rendering.AnalysisRulesControl)AnalysisRulesHost.Child).LoadFrom(settings);
             UpdateAnalysisDependencies();
         }
 
@@ -357,7 +437,7 @@ as select 1;
 
         private void Button_SaveAnalysisSettings_Click(object sender, RoutedEventArgs e)
         {
-            AnalysisSettings settings = SettingsManager.GetAnalysisSettings();
+            AnalysisSettings settings = ((MSSQLTool.Rendering.AnalysisRulesControl)AnalysisRulesHost.Child).Collect();
             settings.enabled = AnalysisEnabled.IsChecked.GetValueOrDefault(true);
             settings.showSquiggles = AnalysisSquiggles.IsChecked.GetValueOrDefault(true);
             settings.showInfoSquiggles = AnalysisInfoSquiggles.IsChecked.GetValueOrDefault();
@@ -373,27 +453,6 @@ as select 1;
             SavedMessage();
         }
 
-        private void Button_ManageAnalysisRules_Click(object sender, RoutedEventArgs e)
-        {
-            try
-            {
-                using (var window = new MSSQLTool.Rendering.AnalysisRulesWindow())
-                {
-                    Window host = Window.GetWindow(this);
-                    IntPtr owner = host != null ? new System.Windows.Interop.WindowInteropHelper(host).Handle : IntPtr.Zero;
-                    if (owner != IntPtr.Zero) window.ShowDialog(new HandleOwner(owner));
-                    else window.ShowDialog();
-                }
-            }
-            catch (Exception ex)
-            {
-                FeatureDiagnostics.Report("Code Analysis", "Opening the rule settings failed", ex);
-                return;
-            }
-
-            // The rule dialog saves on OK, so the switches may have changed with it.
-            LoadAnalysisSettings();
-        }
 
         private void RestoreAnalysisDefaults()
         {
@@ -402,16 +461,6 @@ as select 1;
             LoadAnalysisSettings();
         }
 
-        /// <summary>Lets the WinForms rule dialog open centred over this WPF window.</summary>
-        private sealed class HandleOwner : System.Windows.Forms.IWin32Window
-        {
-            public HandleOwner(IntPtr handle)
-            {
-                Handle = handle;
-            }
-
-            public IntPtr Handle { get; }
-        }
 
         private void LoadEditorBackgroundSettings()
         {
@@ -737,6 +786,11 @@ as select 1;
             }
         }
 
+        private void QuerySessionRecoveryContent_Loaded(object sender, RoutedEventArgs e)
+        {
+            QuerySessionRecoveryContent.Content = QueryTabSessionService.CreateRecoverySettings();
+        }
+
         private void Button_RestoreDefaults_Click(object sender, RoutedEventArgs e)
         {
             if (!(SettingsTabs.SelectedItem is TabItem selectedTab))
@@ -757,6 +811,9 @@ as select 1;
                     break;
                 case "Code Analysis":
                     RestoreAnalysisDefaults();
+                    break;
+                case "Colors":
+                    RestoreColorSettingsDefaults();
                     break;
                 default:
                     LocalizedMessageBox.Show("Default values are not available for this page.",
@@ -1157,7 +1214,8 @@ as select 1;
             logModuleCheckBoxes = new[]
             {
                 LogModuleCompletion, LogModuleQueryTextHistory, LogModuleExecutionHistory,
-                LogModuleMetadataCache, LogModuleResultGrid, LogModuleQueryTemplates, LogModuleGeneral
+                LogModuleMetadataCache, LogModuleResultGrid, LogModuleQueryTemplates,
+                LogModuleHighlight, LogModuleGeneral
             };
 
             bool[] values;
@@ -1165,7 +1223,7 @@ as select 1;
             catch (Exception ex)
             {
                 Debug.WriteLine(ex.ToString());
-                values = new[] { true, true, true, true, true, true, true, true };
+                values = new[] { true, true, true, true, true, true, true, true, true };
             }
 
             logModulesInitializing = true;
@@ -1195,6 +1253,7 @@ as select 1;
                 case "LogModuleMetadataCache": return LogModule.MetadataCache;
                 case "LogModuleResultGrid": return LogModule.ResultGrid;
                 case "LogModuleQueryTemplates": return LogModule.QueryTemplates;
+                case "LogModuleHighlight": return LogModule.Highlight;
                 default: return LogModule.General;
             }
         }
@@ -1268,9 +1327,11 @@ as select 1;
             {
                 TestModeCheckBox.IsChecked = RuntimeLog.Enabled;
                 DetailedCompletionCheckBox.IsChecked = RuntimeLog.Detailed;
+                CompletionFocusCheckBox.IsChecked = RuntimeLog.CompletionFocus;
                 // The detailed switch has no effect without test mode, so it stays disabled
                 // until test mode is on instead of looking active and writing nothing.
                 DetailedCompletionCheckBox.IsEnabled = RuntimeLog.Enabled;
+                CompletionFocusCheckBox.IsEnabled = RuntimeLog.Enabled;
             }
             finally { runtimeLogInitializing = false; }
 
@@ -1297,6 +1358,7 @@ as select 1;
             }
             catch (Exception ex) { RuntimeLog.Error("SETTINGS", "test mode could not be saved", ex); }
             DetailedCompletionCheckBox.IsEnabled = enabled;
+            CompletionFocusCheckBox.IsEnabled = enabled;
 
             if (enabled)
             {
@@ -1343,6 +1405,20 @@ as select 1;
             }
             catch (Exception ex) { RuntimeLog.Error("SETTINGS", "detailed autocomplete could not be saved", ex); }
             UpdateRuntimeLogStatus();
+        }
+
+        private void CompletionFocusCheckBox_Changed(object sender, RoutedEventArgs e)
+        {
+            if (runtimeLogInitializing) return;
+            bool enabled = CompletionFocusCheckBox.IsChecked.GetValueOrDefault();
+            RuntimeLog.CompletionFocus = enabled;
+            try
+            {
+                var settings = SettingsManager.GetSqlCompletionSettings();
+                settings.completionFocusLog = enabled;
+                SettingsManager.SaveSqlCompletionSettings(settings);
+            }
+            catch (Exception ex) { RuntimeLog.Error("SETTINGS", "autocomplete focus trace could not be saved", ex); }
         }
 
         private void RuntimeLog_Logged(RuntimeLogEntry entry)
@@ -1418,9 +1494,84 @@ as select 1;
             }
         }
 
-        private void Button_ApplyScriptObjectShortcut_Click(object sender, RoutedEventArgs e)
+        private sealed class ToolMenuRow : System.ComponentModel.INotifyPropertyChanged
         {
-            string shortcut = NormalizeShortcut(ScriptObjectShortcut.Text);
+            public ShortcutManager.ToolMenuEntry Entry { get; set; }
+            public string Caption { get; set; }
+            public string ApplyCaption => LocalizationManager.T("Apply");
+            public bool CanHide => Entry.CanHide && ShortcutManager.FindMenuCommand(Entry) != null;
+            public bool Visible => !Entry.CanHide || SettingsManager.IsToolMenuEntryVisible(Entry.Id);
+            public string NewShortcut { get; set; }
+            public string CurrentShortcut { get; private set; }
+
+            public event System.ComponentModel.PropertyChangedEventHandler PropertyChanged;
+
+            public void RefreshVisibility()
+                => PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(Visible)));
+
+            public void RefreshShortcut()
+            {
+                try
+                {
+                    string shortcut = ShortcutManager.ReadToolShortcut(Entry);
+                    CurrentShortcut = shortcut == "None" ? LocalizationManager.T("No shortcut") : shortcut;
+                }
+                catch (Exception ex) { CurrentShortcut = ex.Message; }
+                PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(CurrentShortcut)));
+            }
+
+            public void ClearNewShortcut()
+            {
+                NewShortcut = string.Empty;
+                PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(NewShortcut)));
+            }
+        }
+
+        private void PopulateToolMenuTable()
+        {
+            var columns = ((GridView)ToolMenuTable.View).Columns;
+            columns[0].Header = LocalizationManager.T("Tools menu command");
+            columns[1].Header = LocalizationManager.T("Visible");
+            columns[2].Header = LocalizationManager.T("Current shortcut");
+            columns[3].Header = LocalizationManager.T("New shortcut");
+            var rows = new List<ToolMenuRow>();
+            foreach (var entry in ShortcutManager.ToolMenuEntries)
+            {
+                var row = new ToolMenuRow { Entry = entry, Caption = ShellLocalization.TranslateCommandCaption(entry.Caption) };
+                row.RefreshShortcut();
+                rows.Add(row);
+            }
+            ToolMenuTable.ItemsSource = rows;
+        }
+
+        private void ToolMenuTable_SizeChanged(object sender, SizeChangedEventArgs e)
+        {
+            if (!e.WidthChanged || !(ToolMenuTable?.View is GridView view)) return;
+            double extra = Math.Max(0, e.NewSize.Width - 730);
+            view.Columns[0].Width = 220 + extra * 0.45;
+            view.Columns[1].Width = 90;
+            view.Columns[2].Width = 210 + extra * 0.30;
+            view.Columns[3].Width = 185 + extra * 0.25;
+        }
+
+        private void ToolMenuVisible_Click(object sender, RoutedEventArgs e)
+        {
+            if (!(sender is CheckBox checkBox) || !(checkBox.DataContext is ToolMenuRow row) || !row.CanHide)
+                return;
+            var command = ShortcutManager.FindMenuCommand(row.Entry);
+            bool visible = checkBox.IsChecked == true;
+            if (SettingsManager.SaveToolMenuEntryVisibility(row.Entry.Id, visible))
+                command.Visible = visible;
+            else
+                LocalizedMessageBox.Show("The menu visibility setting could not be saved.", "Tools and shortcuts",
+                    MessageBoxButton.OK, MessageBoxImage.Error);
+            row.RefreshVisibility();
+        }
+
+        private void ApplyToolMenuShortcut_Click(object sender, RoutedEventArgs e)
+        {
+            if (!((sender as FrameworkElement)?.DataContext is ToolMenuRow row)) return;
+            string shortcut = NormalizeShortcut(row.NewShortcut);
             if (shortcut == null)
             {
                 LocalizedMessageBox.Show("Enter a shortcut such as F12, Ctrl+F12, or Ctrl+Shift+O. Enter None to remove it.",
@@ -1428,20 +1579,16 @@ as select 1;
                 return;
             }
 
-            if (!ShortcutManager.ApplyScriptObjectShortcut(shortcut, out string error))
+            if (!ShortcutManager.ApplyToolShortcut(row.Entry, shortcut, out string error))
             {
                 LocalizedMessageBox.Show("The shortcut could not be applied: " + error,
                     "Keyboard shortcuts", MessageBoxButton.OK, MessageBoxImage.Error);
                 return;
             }
 
-            if (!SettingsManager.SaveScriptObjectShortcut(shortcut))
-            {
-                LocalizedMessageBox.Show("The shortcut was applied, but the setting could not be saved.",
-                    "Keyboard shortcuts", MessageBoxButton.OK, MessageBoxImage.Warning);
-                return;
-            }
-            ScriptObjectShortcut.Text = string.IsNullOrEmpty(shortcut) ? "None" : shortcut;
+            row.ClearNewShortcut();
+            foreach (ToolMenuRow item in ToolMenuTable.Items)
+                item.RefreshShortcut();
             SavedMessage();
         }
 
@@ -1474,7 +1621,7 @@ as select 1;
                     return null;
             }
 
-            if (key == null)
+            if (key == null || (key.Length == 1 && modifiers.Count == 0))
                 return null;
             modifiers.Add(key);
             return string.Join("+", modifiers);
@@ -2100,6 +2247,250 @@ as select 1;
 
             SetConnectionColorRulesDirty(false);
             SavedMessage();
+        }
+
+        // ---------------------------------------------------------------------------------
+        // Colors page
+        // ---------------------------------------------------------------------------------
+
+        private void InitializeColorSettings()
+        {
+            _colorSettingRows = new ObservableCollection<ColorSettingRow>();
+            ColorSettingsListView.ItemsSource = _colorSettingRows;
+            LoadColorSettings();
+        }
+
+        /// <summary>
+        /// Rebuilds the rows from the stored colours.  The order always follows the catalog, so a
+        /// newer build that adds an entry lists it without any change to this page.
+        /// </summary>
+        private void LoadColorSettings()
+        {
+            if (ColorSettingsListView == null || _colorSettingRows == null) return;
+
+            SettingsManager.ColorSettings settings = SettingsManager.GetColorSettings();
+            _colorSettingRows.Clear();
+            foreach (ColorSettingDefinition definition in ColorSettingsCatalog.All)
+            {
+                var row = new ColorSettingRow(definition, settings.Find(definition.Id));
+                if (row.OpacityVisibility == Visibility.Visible)
+                {
+                    row.OpacityPercent = settings.completionOpacityPercent;
+                    row.PropertyChanged += (_, args) =>
+                    {
+                        if (args.PropertyName == nameof(ColorSettingRow.OpacityPercent)) SetColorSettingsDirty(true);
+                    };
+                }
+                _colorSettingRows.Add(row);
+            }
+
+            SetColorSettingsDirty(false);
+        }
+
+        private void SetColorSettingsDirty(bool dirty)
+        {
+            if (button_SaveColorSettings == null || ColorSettingsSaveStatus == null) return;
+
+            button_SaveColorSettings.IsEnabled = dirty;
+            ColorSettingsSaveStatus.Text = LocalizationManager.T(dirty ? "Unsaved changes" : "No unsaved changes");
+        }
+
+        /// <summary>Writes the rows as they stand; false when the store rejected the value.</summary>
+        private bool SaveColorSettingsFromRows()
+        {
+            if (_colorSettingRows == null) return false;
+
+            var settings = new SettingsManager.ColorSettings();
+            foreach (ColorSettingRow row in _colorSettingRows)
+            {
+                if (row.OpacityVisibility == Visibility.Visible)
+                    settings.completionOpacityPercent = row.OpacityPercent;
+                settings.entries[row.Definition.Id] = new SettingsManager.ColorSettingEntry
+                {
+                    enabled = row.IsEnabled,
+                    color = row.ColorHex ?? string.Empty
+                };
+            }
+
+            if (!SettingsManager.SaveColorSettings(settings))
+            {
+                LocalizedMessageBox.Show("The color settings could not be saved.", "Colors",
+                    MessageBoxButton.OK, MessageBoxImage.Error);
+                return false;
+            }
+
+            return true;
+        }
+
+        private void Button_SaveColorSettings_Click(object sender, RoutedEventArgs e)
+        {
+            if (!SaveColorSettingsFromRows()) return;
+
+            SetColorSettingsDirty(false);
+            SavedMessage();
+        }
+
+        private void Button_ResetAllColors_Click(object sender, RoutedEventArgs e)
+        {
+            RestoreColorSettingsDefaults();
+            SavedMessage();
+        }
+
+        /// <summary>Every entry returns to the colour and switch state it ships with, and that is saved.</summary>
+        private void RestoreColorSettingsDefaults()
+        {
+            if (_colorSettingRows == null) return;
+
+            foreach (ColorSettingRow row in _colorSettingRows) row.ResetToDefault();
+            if (!SaveColorSettingsFromRows()) return;
+
+            SetColorSettingsDirty(false);
+        }
+
+        private void ColorSettingEnabled_Click(object sender, RoutedEventArgs e)
+        {
+            SetColorSettingsDirty(true);
+        }
+
+        private void ColorSettingSwatch_Click(object sender, System.Windows.Input.MouseButtonEventArgs e)
+        {
+            if (!(sender is FrameworkElement element) || !(element.DataContext is ColorSettingRow row)) return;
+
+            string picked = PickColor(row.ColorHex);
+            if (string.IsNullOrEmpty(picked)) return;
+
+            row.SetColor(ColorSettingsCatalog.NormalizeColor(picked));
+            // Choosing a colour is a request to use it, so the switch turns on with the pick.
+            row.IsEnabled = true;
+            SetColorSettingsDirty(true);
+        }
+
+        private void ColorSettingReset_Click(object sender, RoutedEventArgs e)
+        {
+            if (!(sender is FrameworkElement element) || !(element.DataContext is ColorSettingRow row)) return;
+
+            row.ResetToDefault();
+            SetColorSettingsDirty(true);
+        }
+
+        /// <summary>
+        /// One row of the Colors page: the definition it stands for, the values being edited and
+        /// the swatch brush the list draws.  Values are only written to the store by Save.
+        /// </summary>
+        public sealed class ColorSettingRow : System.ComponentModel.INotifyPropertyChanged
+        {
+            private bool isEnabled;
+            private string colorHex;
+            private Brush swatch;
+            private int opacityPercent = 100;
+
+            public ColorSettingRow(ColorSettingDefinition definition, SettingsManager.ColorSettingEntry entry)
+            {
+                Definition = definition;
+                isEnabled = entry == null ? definition.DefaultEnabled : entry.enabled;
+                colorHex = entry == null
+                    ? definition.DefaultColor
+                    : ColorSettingsCatalog.NormalizeColor(entry.color);
+                if (colorHex.Length == 0) colorHex = definition.DefaultColor;
+            }
+
+            public ColorSettingDefinition Definition { get; }
+
+            public Visibility OpacityVisibility => Definition.Id == ColorSettingsCatalog.CompletionBackgroundId
+                ? Visibility.Visible : Visibility.Collapsed;
+
+            public string OpacityLabel => LocalizationManager.T("Popup opacity");
+
+            public int OpacityPercent
+            {
+                get => opacityPercent;
+                set
+                {
+                    if (opacityPercent == value) return;
+                    opacityPercent = value;
+                    Raise(nameof(OpacityPercent));
+                }
+            }
+
+            public bool IsEnabled
+            {
+                get => isEnabled;
+                set
+                {
+                    if (isEnabled == value) return;
+                    isEnabled = value;
+                    Raise(nameof(IsEnabled));
+                }
+            }
+
+            public string ColorHex => colorHex ?? string.Empty;
+
+            public Brush SwatchBrush => swatch ?? (swatch = BuildSwatch());
+
+            public string DisplayName => LocalizationManager.T(Definition.Group)
+                + "  ·  " + LocalizationManager.T(Definition.Label);
+
+            public string Description => LocalizationManager.T(Definition.Description);
+
+            public string DefaultText => string.IsNullOrEmpty(Definition.DefaultColor)
+                ? LocalizationManager.T("Automatic (follow theme)")
+                : Definition.DefaultColor;
+
+            public string SwatchToolTip => SwatchBrush is SolidColorBrush solid
+                ? LocalizationManager.T("Click to pick a color") + " " + ColorSettingsCatalog.ToHex(solid.Color)
+                : LocalizationManager.T("Click to pick a color");
+
+            public event System.ComponentModel.PropertyChangedEventHandler PropertyChanged;
+
+            public void SetColor(string hex)
+            {
+                colorHex = hex ?? string.Empty;
+                swatch = null;
+                Raise(nameof(ColorHex));
+                Raise(nameof(SwatchBrush));
+                Raise(nameof(SwatchToolTip));
+            }
+
+            public void ResetToDefault()
+            {
+                OpacityPercent = 100;
+                IsEnabled = Definition.DefaultEnabled;
+                SetColor(Definition.DefaultColor);
+            }
+
+            /// <summary>Re-reads every bound caption after an interface-language change.</summary>
+            public void RaiseAll()
+            {
+                Raise(nameof(DisplayName));
+                Raise(nameof(Description));
+                Raise(nameof(DefaultText));
+                Raise(nameof(OpacityLabel));
+                Raise(nameof(SwatchToolTip));
+            }
+
+            private Brush BuildSwatch()
+            {
+                System.Windows.Media.Color color;
+                if (!ColorSettingsCatalog.TryParseColor(colorHex, out color))
+                {
+                    if (Definition.Group == ColorSettingsCatalog.CompletionGroup)
+                        return Brushes.Transparent;
+                    // The editor entries follow the theme until the user picks a colour, so the
+                    // swatch shows what the highlight looks like right now.
+                    color = string.Equals(Definition.Id, ColorSettingsCatalog.BraceMatchId, StringComparison.Ordinal)
+                        ? Editor.Vs2022.BraceMatchPalette.Block
+                        : Editor.Vs2022.RelatedHighlightPalette.Block;
+                }
+
+                var brush = new SolidColorBrush(color);
+                brush.Freeze();
+                return brush;
+            }
+
+            private void Raise(string propertyName)
+            {
+                PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(propertyName));
+            }
         }
 
     }

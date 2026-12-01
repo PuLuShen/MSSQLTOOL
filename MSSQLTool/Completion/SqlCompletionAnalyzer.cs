@@ -49,12 +49,18 @@ namespace MSSQLTool.Completion
         private static readonly Regex DeclareTablePattern = new Regex(@"\bDECLARE\s+(?<name>@\w+)\s+TABLE\s*\((?<cols>[^;]*)\)", RegexOptions.IgnoreCase | RegexOptions.Singleline | RegexOptions.Compiled);
         private static readonly Regex TempCreatePattern = new Regex(@"\bCREATE\s+TABLE\s+(?<name>\#\#?\w+)\s*\((?<cols>[^;]*)\)", RegexOptions.IgnoreCase | RegexOptions.Singleline | RegexOptions.Compiled);
         private static readonly Regex TempAlterPattern = new Regex(@"\bALTER\s+TABLE\s+(?<name>\#\#?\w+)\s+ADD\s+(?<cols>[^;]+)", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+        private static readonly Regex TempAlterColumnPattern = new Regex(@"\bALTER\s+TABLE\s+(?<name>\#\#?\w+)\s+ALTER\s+COLUMN\s+(?<column>" + Id + @")\s+(?<type>\w+(?:\s*\([^)]*\))?)(?:\s+(?<nullability>NOT\s+NULL|NULL)\b)?", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+        private static readonly Regex TempDropColumnsPattern = new Regex(@"\bALTER\s+TABLE\s+(?<name>\#\#?\w+)\s+DROP\s+COLUMN\s+(?<columns>" + Id + @"(?:\s*,\s*" + Id + @")*)", RegexOptions.IgnoreCase | RegexOptions.Compiled);
         private static readonly Regex TempDropPattern = new Regex(@"\bDROP\s+TABLE(?:\s+IF\s+EXISTS)?\s+(?<name>\#\#?\w+)", RegexOptions.IgnoreCase | RegexOptions.Compiled);
         private static readonly Regex DefinitionColumnPattern = new Regex(@"^(?<name>" + Id + @")\s+(?<type>[\w]+)", RegexOptions.IgnoreCase | RegexOptions.Compiled);
         private static readonly Regex SelectAliasNamePattern = new Regex(@"(?:\bAS\s+|\s+)(?<name>" + Id + @")$", RegexOptions.IgnoreCase | RegexOptions.Compiled);
         private static readonly Regex SimpleWordPattern = new Regex(@"^[#@\w]+$", RegexOptions.Compiled);
-        private static readonly Regex DeclareBodyPattern = new Regex(@"\bDECLARE\s+(?<body>[^;]+)", RegexOptions.IgnoreCase | RegexOptions.Compiled);
-        private static readonly Regex VariableDeclarationPattern = new Regex(@"^(?<name>@\w+)\s+(?<type>[\w]+(?:\s*\([^)]*\))?)", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+        private static readonly Regex DeclareBodyPattern = new Regex(@"\bDECLARE\s+(?<body>(?:(?!\bDECLARE\b)[^;])+)", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+        private static readonly Regex ProcedureParametersPattern = new Regex(
+            @"^\s*(?:CREATE(?:\s+OR\s+ALTER)?|ALTER)\s+PROC(?:EDURE)?\s+" + Id
+            + @"(?:\s*\.\s*" + Id + @")?(?:\s*;\d+)?\s+(?=@)(?<body>(?>@\w+\s+AS\s+|[\s\S])+?)(?=\s+(?:WITH|FOR\s+REPLICATION|AS)\b|$)",
+            RegexOptions.IgnoreCase | RegexOptions.Compiled);
+        private static readonly Regex VariableDeclarationPattern = new Regex(@"^(?<name>@\w+)\s+(?:AS\s+)?(?<type>" + Id + @"(?:\s*\.\s*" + Id + @")?(?:\s*\([^)]*\))?)", RegexOptions.IgnoreCase | RegexOptions.Compiled);
         private static readonly Regex SelectFromListPattern = new Regex(@"\bSELECT\s+(?<list>.*?)\bFROM\b", RegexOptions.IgnoreCase | RegexOptions.Singleline | RegexOptions.Compiled);
         private static readonly Regex AggregationPattern = new Regex(@"\b(?:AVG|COUNT|GROUPING|MAX|MIN|STDEV|STDEVP|STRING_AGG|SUM|VAR|VARP)\s*\(", RegexOptions.IgnoreCase | RegexOptions.Compiled);
         private static readonly Regex EqualAliasPattern = new Regex(@"^" + Id + @"\s*=\s*(?<value>.*)$", RegexOptions.IgnoreCase | RegexOptions.Singleline | RegexOptions.Compiled);
@@ -64,7 +70,8 @@ namespace MSSQLTool.Completion
         private static readonly Regex DeleteKeywordPattern = new Regex(@"\bDELETE\b", RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
         public static CompletionContext Analyze(string textBeforeCaret, int caretColumn, string textAfterCaret = null,
-            IReadOnlyList<DatabaseObjectMetadata> sessionLocalObjects = null, int compatibilityLevel = 170)
+            IReadOnlyList<DatabaseObjectMetadata> sessionLocalObjects = null, int compatibilityLevel = 170,
+            IReadOnlyList<DeclaredVariableInfo> batchVariables = null, IReadOnlyList<SnippetItem> snippets = null)
         {
             string source = textBeforeCaret ?? string.Empty;
             // One mask pass over the full session text (text before the caret
@@ -78,7 +85,7 @@ namespace MSSQLTool.Completion
             SqlTextContext text = SqlTextContext.Create(source, maskedSource);
             string statement = text.StatementText;
             string masked = text.MaskedStatement;
-            var context = new CompletionContext { Kind = CompletionContextKind.General, CurrentStatement = statement, CurrentBatch = text.BatchText, MaskedStatement = masked, DocumentText = sessionText, CaretOffset = source.Length };
+            var context = new CompletionContext { Kind = CompletionContextKind.General, CurrentStatement = statement, CurrentBatch = text.BatchText, MaskedStatement = masked, DocumentText = sessionText, CaretOffset = source.Length, BatchVariables = batchVariables };
             bool insideCommentOrString, lastMasked;
             SqlTextContext.ScanState(source, source.Length, out insideCommentOrString, out lastMasked);
             if (insideCommentOrString)
@@ -120,7 +127,12 @@ namespace MSSQLTool.Completion
                 context.MaskedStatement = masked;
                 semanticModel = SqlSemanticModel.Create(statement + suffix, caretInStatement, compatibilityLevel);
             }
+            // The caret the analyzer works with, in the coordinates of the statement text it parsed.
+            // Published for the debug panel: the statement window can start earlier than the parse
+            // boundary, so the editor caret cannot be mapped back onto CurrentStatement afterwards.
+            context.CaretInStatement = Math.Max(0, Math.Min(caretInStatement, statement.Length));
             semanticModel.CopyAliasesTo(context);
+            UseDerivedQueryAliases(statement + suffix, caretInStatement, context);
             foreach (string column in semanticModel.ReferencedColumns) context.ReferencedColumns.Add(column);
             foreach (string column in semanticModel.GroupByColumns) context.GroupByColumns.Add(column);
             context.SelectAliases.AddRange(semanticModel.SelectAliases);
@@ -136,9 +148,9 @@ namespace MSSQLTool.Completion
             context.Prefix = Clean(semanticModel.Position?.Prefix);
             context.ReplacementStartColumn = Math.Max(0, caretColumn - context.Prefix.Length);
 
-            bool snippetsEnabled = SettingsManager.GetSnippetSettings().useSnippets;
+            bool snippetsEnabled = snippets != null || SettingsManager.GetSnippetSettings().useSnippets;
             context.SnippetsEnabled = snippetsEnabled;
-            if (snippetsEnabled && IsExactSnippetPrefix(context.Prefix, true, SnippetService.GetAllSnippets()))
+            if (snippetsEnabled && IsExactSnippetPrefix(context.Prefix, true, snippets ?? SnippetService.GetAllSnippets()))
             {
                 // An exact prefix still wins in every SQL context (a snippet is an editor construct,
                 // not an EXEC positional value), but it no longer replaces the resolved position
@@ -146,8 +158,20 @@ namespace MSSQLTool.Completion
                 // "FROM dbo.T t LJ" showed the table's LXTJGID among the join snippets.
                 context.ExactSnippetPrefix = context.Prefix;
             }
-            if (TryAnalyzeDetachedStatementOrSnippet(statement, masked, caretColumn, context)) return context;
+            if (TryAnalyzeClauseContinuation(masked, SqlTextContext.MaskCommentsAndStrings(suffix), caretColumn,
+                compatibilityLevel, context)) return context;
+            if (TryAnalyzeDetachedStatementOrSnippet(statement, masked, caretColumn, context, snippets)) return context;
             if (TryAnalyzeExecute(masked, caretColumn, context)) return context;
+            Match insertValues = SelectedInsertColumnsPattern.Match(masked);
+            if (insertValues.Success && !HasClosingValueParenthesis(insertValues.Groups["values"].Value))
+            {
+                context.Kind = CompletionContextKind.InsertValues;
+                context.TargetObject = CleanQualified(insertValues.Groups["target"].Value);
+                context.InsertColumnNames = ReadInsertColumnNames(insertValues.Groups["columns"].Value);
+                context.ArgumentIndex = insertValues.Groups["values"].Success
+                    ? CountTopLevelArguments(insertValues.Groups["values"].Value) : -1;
+                return context;
+            }
             if (TryAnalyzeAdvancedContext(masked, caretColumn, context)) return context;
 
             // INSERT column lists use the same "identifier(" shape as a function
@@ -157,6 +181,9 @@ namespace MSSQLTool.Completion
             {
                 context.Kind = CompletionContextKind.InsertColumns;
                 context.TargetObject = CleanQualified(insert.Groups["target"].Value);
+                string columns = masked.Substring(insert.Groups["target"].Index + insert.Groups["target"].Length).TrimStart().Substring(1);
+                int comma = columns.LastIndexOf(',');
+                if (comma >= 0) context.InsertColumnNames = ReadInsertColumnNames(columns.Substring(0, comma));
                 return context;
             }
 
@@ -214,6 +241,7 @@ namespace MSSQLTool.Completion
             context.ResolvedKind = resolved?.Kind ?? SqlCaretKind.Unknown;
             context.EnclosingClause = resolved?.EnclosingClause;
             context.StatementKind = semanticModel.StatementKind;
+            context.InsertNeedsLeadingSpace = resolved != null && resolved.NeedsLeadingSeparator;
 
             string predicateSql = statement;
             if (!string.IsNullOrEmpty(context.Prefix) && !context.Prefix.All(char.IsDigit))
@@ -299,6 +327,9 @@ namespace MSSQLTool.Completion
         {
             switch (kind)
             {
+                // "…⏎ ⏎ E|" is the head of the next statement: the general list (keywords, snippets,
+                // functions, columns) is what a fresh statement offers.
+                case SqlCaretKind.StatementStart: return CompletionContextKind.General;
                 case SqlCaretKind.DataSource: return CompletionContextKind.DataSource;
                 case SqlCaretKind.Join: return CompletionContextKind.Join;
                 case SqlCaretKind.MergeSource: return CompletionContextKind.MergeSource;
@@ -336,6 +367,122 @@ namespace MSSQLTool.Completion
             };
         }
 
+        private static bool TryAnalyzeClauseContinuation(string sql, string suffix, int column,
+            int compatibilityLevel, CompletionContext context)
+        {
+            string prefix = context.Prefix ?? string.Empty;
+            IEnumerable<string> candidates = ClauseContinuations(sql, suffix, compatibilityLevel);
+            bool replacePrefix = false;
+            if ((candidates == null || !candidates.Any()) && prefix.Length > 0
+                && sql.EndsWith(prefix, StringComparison.OrdinalIgnoreCase))
+            {
+                IEnumerable<string> previous = ClauseContinuations(sql.Substring(0, sql.Length - prefix.Length), suffix, compatibilityLevel);
+                if (previous != null)
+                {
+                    candidates = previous;
+                    replacePrefix = true;
+                }
+            }
+            if (candidates == null) return false;
+
+            context.Kind = CompletionContextKind.ClauseContinuation;
+            context.ClauseCandidates = candidates;
+            context.Prefix = replacePrefix ? prefix : string.Empty;
+            context.ReplacementStartColumn = replacePrefix ? Math.Max(0, column - prefix.Length) : column;
+            context.InsertNeedsLeadingSpace = !replacePrefix && sql.Length > 0
+                && !char.IsWhiteSpace(sql[sql.Length - 1]) && sql[sql.Length - 1] != '(' && sql[sql.Length - 1] != ',';
+            return true;
+        }
+
+        // Balanced parentheses let a clause contain function calls and type arguments without
+        // treating their commas or closing parentheses as clause separators.
+        private const string BalancedBody = @"(?:[^()]|\((?<depth>)|\)(?<-depth>))*(?(depth)(?!))";
+        private const RegexOptions ClauseOptions = RegexOptions.IgnoreCase | RegexOptions.CultureInvariant;
+
+        private static IEnumerable<string> ClauseContinuations(string sql, string suffix, int compatibilityLevel)
+        {
+            Match output = Regex.Match(sql, @"\bFOR\s+(?<format>JSON|XML)\s*(?<tail>(?:(?!\bFOR\b)[\s\S])*)$", ClauseOptions);
+            if (output.Success)
+            {
+                bool json = output.Groups["format"].Value.Equals("JSON", StringComparison.OrdinalIgnoreCase);
+                string tail = output.Groups["tail"].Value;
+                if (string.IsNullOrWhiteSpace(tail))
+                    return json ? new[] { "AUTO", "PATH" } : new[] { "RAW", "AUTO", "EXPLICIT", "PATH" };
+                if (Regex.IsMatch(tail, @"^(?:AUTO|PATH|RAW|EXPLICIT)\b" + BalancedBody + @",\s*$", ClauseOptions))
+                {
+                    string[] options = json ? new[] { "ROOT", "INCLUDE_NULL_VALUES", "WITHOUT_ARRAY_WRAPPER" }
+                        : new[] { "TYPE", "ROOT" };
+                    return options.Where(option => !Regex.IsMatch(tail, @"\b" + option + @"\b", ClauseOptions));
+                }
+            }
+
+            Match paging = Regex.Match(sql, @"\bORDER\s+BY\b[\s\S]*\bOFFSET\s+.+?\s+ROWS?\b(?<tail>[\s\S]*)$",
+                ClauseOptions | RegexOptions.Singleline);
+            if (paging.Success)
+            {
+                string tail = paging.Groups["tail"].Value;
+                if (string.IsNullOrWhiteSpace(tail)) return new[] { "FETCH FIRST", "FETCH NEXT" };
+                if (Regex.IsMatch(tail, @"^\s+FETCH\s+(?:FIRST|NEXT)\s+.+?\s+ROWS?\s*$", ClauseOptions))
+                    return new[] { "ONLY" };
+                if (Regex.IsMatch(tail, @"^\s+FETCH\s+(?:FIRST|NEXT)\s+(?:\d+|@[\w]+|\(" + BalancedBody + @"\))\s+$", ClauseOptions))
+                    return new[] { "ROW ONLY", "ROWS ONLY" };
+                if (Regex.IsMatch(tail, @"^\s+FETCH\s*$", ClauseOptions)) return new[] { "FIRST", "NEXT" };
+            }
+            if (Regex.IsMatch(sql, @"\bORDER\s+BY\b[\s\S]*\bOFFSET\s+(?:\d+|@[\w]+|\(" + BalancedBody + @"\))\s+$", ClauseOptions))
+                return new[] { "ROW", "ROWS" };
+
+            Match frame = Regex.Match(sql, @"\bOVER\s*\(" + BalancedBody
+                + @"\b(?<unit>ROWS|RANGE)\s*(?<tail>[^()]*)$", ClauseOptions);
+            if (frame.Success)
+            {
+                bool rows = frame.Groups["unit"].Value.Equals("ROWS", StringComparison.OrdinalIgnoreCase);
+                string tail = frame.Groups["tail"].Value.Trim();
+                if (tail.Length == 0) return new[] { "BETWEEN", "UNBOUNDED PRECEDING", "CURRENT ROW" };
+                if (tail.Equals("BETWEEN", StringComparison.OrdinalIgnoreCase))
+                    return new[] { "UNBOUNDED PRECEDING", "CURRENT ROW" };
+                if (Regex.IsMatch(tail, @"^BETWEEN\s+(?:UNBOUNDED PRECEDING|CURRENT ROW|\d+ (?:PRECEDING|FOLLOWING))\s+AND$", ClauseOptions))
+                    return Regex.IsMatch(tail, @"\b\d+\s+FOLLOWING\s+AND$", ClauseOptions)
+                        ? new[] { "UNBOUNDED FOLLOWING" } : new[] { "CURRENT ROW", "UNBOUNDED FOLLOWING" };
+                if (rows && Regex.IsMatch(tail, @"^(?:BETWEEN\s+)?\d+$", ClauseOptions))
+                    return tail.StartsWith("BETWEEN", StringComparison.OrdinalIgnoreCase)
+                        ? new[] { "PRECEDING", "FOLLOWING" } : new[] { "PRECEDING" };
+                if (rows && Regex.IsMatch(tail, @"^BETWEEN\s+.+\s+AND\s+\d+$", ClauseOptions))
+                    return Regex.IsMatch(tail, @"^BETWEEN\s+\d+\s+FOLLOWING\s+AND", ClauseOptions)
+                        ? new[] { "FOLLOWING" } : new[] { "PRECEDING", "FOLLOWING" };
+            }
+
+            if (compatibilityLevel >= 160 && Regex.IsMatch(sql, @"\bOVER\s*(?:\(\s*)?$", ClauseOptions))
+            {
+                Match window = Regex.Match(suffix, @"\bWINDOW\s+(?<definitions>[\s\S]*)$", ClauseOptions);
+                if (window.Success)
+                {
+                    string definition = @"\s*(?<name>\[[^\]]+\]|[\p{L}_][\w]*)\s+AS\s*\(" + BalancedBody + @"\)\s*(?:,|$|(?=ORDER\s+BY|OPTION|FOR\b))";
+                    var names = new List<string>();
+                    string rest = window.Groups["definitions"].Value;
+                    Match match;
+                    while ((match = Regex.Match(rest, "^" + definition, ClauseOptions)).Success)
+                    {
+                        names.Add(match.Groups["name"].Value);
+                        rest = rest.Substring(match.Length);
+                    }
+                    if (names.Count > 0) return names;
+                }
+            }
+
+            Match jsonSchema = Regex.Match(sql, @"\bOPENJSON\s*\(" + BalancedBody
+                + @"\)\s+WITH\s*\((?<body>" + BalancedBody + @")$", ClauseOptions);
+            if (jsonSchema.Success)
+            {
+                string column = SplitTopLevel(jsonSchema.Groups["body"].Value).LastOrDefault()?.Trim() ?? string.Empty;
+                if (char.IsWhiteSpace(sql[sql.Length - 1])
+                    && Regex.IsMatch(column, @"^(?:\[[^\]]+\]|\w+)$", ClauseOptions)) return DataTypes;
+                if (Regex.IsMatch(column, @"^(?:\[[^\]]+\]|\w+)\s+nvarchar\s*\(\s*max\s*\)(?:\s+AS)?$", ClauseOptions))
+                    return Regex.IsMatch(column, @"\bAS$", ClauseOptions) ? new[] { "JSON" } : new[] { "AS JSON" };
+                return Array.Empty<string>();
+            }
+            return null;
+        }
+
         private static bool TryAnalyzeAdvancedContext(string masked, int caretColumn, CompletionContext context)
         {
             Match window = WindowOverPattern.Match(masked);
@@ -360,7 +507,8 @@ namespace MSSQLTool.Completion
                 return true;
             }
 
-            if (HasUnclosedClause(masked, "PIVOT") || HasUnclosedClause(masked, "UNPIVOT"))
+            var tokens = SqlTokenizer.Tokenize(masked);
+            if (HasUnclosedClause(tokens, "PIVOT") || HasUnclosedClause(tokens, "UNPIVOT"))
             {
                 context.Kind = CompletionContextKind.Pivot;
                 return true;
@@ -369,12 +517,12 @@ namespace MSSQLTool.Completion
             // "FROM dbo.T WITH (|" and "... OPTION (|" are the bodies of the hint clauses.  The
             // parenthesis belongs to the clause keyword, so it is neither a function call nor a table
             // source: only the hint name is missing and the closing parenthesis is typed after it.
-            if (HasUnclosedClause(masked, "WITH"))
+            if (HasUnclosedClause(tokens, "WITH"))
             {
                 context.Kind = CompletionContextKind.TableHint;
                 return true;
             }
-            if (HasUnclosedClause(masked, "OPTION"))
+            if (HasUnclosedClause(tokens, "OPTION"))
             {
                 context.Kind = CompletionContextKind.QueryHint;
                 return true;
@@ -423,17 +571,21 @@ namespace MSSQLTool.Completion
             return false;
         }
 
-        private static bool HasUnclosedClause(string sql, string keyword)
+        private static bool HasUnclosedClause(IList<SqlToken> tokens, string keyword)
         {
-            Match match = Regex.Matches(sql ?? string.Empty, @"\b" + keyword + @"\s*\(", RegexOptions.IgnoreCase).Cast<Match>().LastOrDefault();
-            if (match == null) return false;
-            int depth = 0;
-            for (int i = match.Index; i < sql.Length; i++)
+            int closed = 0;
+            for (int i = tokens.Count - 1; i >= 0; i--)
             {
-                if (sql[i] == '(') depth++;
-                else if (sql[i] == ')') depth--;
+                if (tokens[i].Text == ")") closed++;
+                if (tokens[i].Text != "(") continue;
+                if (closed > 0)
+                {
+                    closed--;
+                    continue;
+                }
+                if (i > 0 && tokens[i - 1].Is(keyword)) return true;
             }
-            return depth > 0;
+            return false;
         }
 
         private static int CountTopLevelArguments(string value)
@@ -598,6 +750,7 @@ namespace MSSQLTool.Completion
             string objectText = target.Groups["obj"].Value;
             string rest = target.Groups["rest"].Value;
             context.TargetObject = CleanQualified(objectText);
+            context.ArgumentIndex = CountTopLevelArguments(rest);
             foreach (Match used in UsedParameterPattern.Matches(rest)) context.UsedParameters.Add(used.Value.TrimEnd(' ', '\t', '='));
             Match active = ActiveParameterValuePattern.Match(rest);
             if (active.Success)
@@ -617,7 +770,8 @@ namespace MSSQLTool.Completion
             return true;
         }
 
-        private static bool TryAnalyzeDetachedStatementOrSnippet(string statement, string masked, int caretColumn, CompletionContext context)
+        private static bool TryAnalyzeDetachedStatementOrSnippet(string statement, string masked, int caretColumn,
+            CompletionContext context, IReadOnlyList<SnippetItem> snippets)
         {
             if (!DetachedExecPattern.IsMatch(masked ?? string.Empty)) return false;
 
@@ -630,8 +784,8 @@ namespace MSSQLTool.Completion
             if (!detached.Success) return false;
 
             string prefix = detached.Groups["prefix"].Value;
-            bool snippetPrefix = SettingsManager.GetSnippetSettings().useSnippets
-                && SnippetService.GetAllSnippets().Any(s => !string.IsNullOrWhiteSpace(s.Prefix)
+            bool snippetPrefix = context.SnippetsEnabled
+                && (snippets ?? SnippetService.GetAllSnippets()).Any(s => !string.IsNullOrWhiteSpace(s.Prefix)
                     && s.Prefix.StartsWith(prefix, StringComparison.OrdinalIgnoreCase));
             // One letter is enough: the starters are a curated list, and requiring two made the popup
             // stay in the EXEC scope while the user typed the first character of the next statement
@@ -678,19 +832,33 @@ namespace MSSQLTool.Completion
         public static List<CompletionItem> BuildItems(CompletionContext context, MetadataSnapshot metadata)
             => FilterCandidates(BuildCandidates(context, metadata), context?.Prefix);
 
+        internal static List<CompletionItem> BuildLocalPreview(CompletionContext context)
+        {
+            // Keep this frame limited to symbols that exist without a server connection.
+            if (context.LocalObjects.Count == 0 && !(context.Prefix ?? string.Empty).StartsWith("@", StringComparison.Ordinal))
+                return new List<CompletionItem>();
+            return FilterCandidates(BuildCandidates(context, MetadataSnapshot.Empty).Where(item =>
+                item.DisplayText.StartsWith("@", StringComparison.Ordinal)
+                || context.LocalObjects.Any(local =>
+                    string.Equals(item.DisplayText, local.Name, StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(item.SourceOwner, local.QualifiedName, StringComparison.OrdinalIgnoreCase))),
+                context.Prefix, context.IsExplicitRequest);
+        }
+
         /// <summary>
         /// Every candidate the context can offer, independent of the typed prefix.  Caching this
         /// list lets the editor re-filter on the UI thread for each keystroke instead of re-running
         /// the parser and rebuilding the whole candidate set.
         /// </summary>
-        internal static List<CompletionItem> BuildCandidates(CompletionContext context, MetadataSnapshot metadata)
+        internal static List<CompletionItem> BuildCandidates(CompletionContext context, MetadataSnapshot metadata,
+            IReadOnlyList<SnippetItem> snippets = null)
         {
             metadata = metadata ?? MetadataSnapshot.Empty;
             var result = new List<CompletionItem>();
             if (!string.IsNullOrEmpty(context.ExactSnippetPrefix))
             {
                 // The snippet the user already named in full goes on top of what the position allows.
-                SnippetItem exact = SnippetService.GetAllSnippets()
+                SnippetItem exact = (snippets ?? SnippetService.GetAllSnippets())
                     .FirstOrDefault(s => string.Equals(s.Prefix, context.ExactSnippetPrefix, StringComparison.OrdinalIgnoreCase));
                 if (exact != null)
                     result.Add(new CompletionItem
@@ -724,6 +892,7 @@ namespace MSSQLTool.Completion
                     case CompletionContextKind.InsertColumns:
                     case CompletionContextKind.UpdateSet: AddWritableColumns(result, context, metadata); break;
                     case CompletionContextKind.InsertBody: AddInsertTemplate(result, context, metadata); break;
+                    case CompletionContextKind.InsertValues: AddSelectedInsertValues(result, context, metadata); break;
                     case CompletionContextKind.DataSource:
                         AddDataSourceItems(result, context, metadata);
                         break;
@@ -737,6 +906,10 @@ namespace MSSQLTool.Completion
                         break;
                     case CompletionContextKind.TableHint: AddTableHintBodyItems(result); break;
                     case CompletionContextKind.QueryHint: AddQueryHintItems(result); break;
+                    case CompletionContextKind.ClauseContinuation:
+                        foreach (string candidate in context.ClauseCandidates)
+                            AddKeyword(result, candidate, 100, "clause continuation");
+                        break;
                     case CompletionContextKind.MergeSource: result.AddRange(objects.Where(IsDataSource).Select(o => ObjectItem(o, 55, false))); break;
                     case CompletionContextKind.Predicate:
                         AddScopedColumns(result, context, metadata, 85, false);
@@ -744,6 +917,9 @@ namespace MSSQLTool.Completion
                         // only source of columns there.
                         if (!string.IsNullOrEmpty(context.TargetObject)) AddWritableColumns(result, context, metadata);
                         AddPredicateItems(result, context);
+                        if (string.Equals(context.PredicateOwner, "ON", StringComparison.OrdinalIgnoreCase)
+                            && Regex.IsMatch(context.MaskedStatement ?? string.Empty, @"\bON\s*$", RegexOptions.IgnoreCase))
+                            AddJoinPredicates(result, context, metadata);
                         AddTypedValues(result, context, metadata);
                         break;
                     case CompletionContextKind.SelectList: AddSelectListItems(result, context, metadata, objects); break;
@@ -758,7 +934,7 @@ namespace MSSQLTool.Completion
                     case CompletionContextKind.AlterTableAction: AddAlterTableItems(result); break;
                     case CompletionContextKind.GroupBy: AddScopedColumns(result, context, metadata, 90, true); AddGroupByClause(result, context); break;
                     case CompletionContextKind.OrderBy: AddScopedColumns(result, context, metadata, 90); AddSelectAliases(result, context); break;
-                    default: AddGeneral(result, context, metadata, objects); break;
+                        default: AddGeneral(result, context, metadata, objects); break;
                 }
 
                 // "FROM dbo.A a JOIN dbo.B b |": everything the statement can say next hinges on ON,
@@ -768,15 +944,19 @@ namespace MSSQLTool.Completion
                 // Data types belong wherever an expression or a declaration can appear: DECLARE, CAST and
                 // CONVERT targets, column definitions.  They do not belong in a WHERE/ON/HAVING
                 // predicate list.
-                if (context.Kind != CompletionContextKind.Member
-                    && context.Kind != CompletionContextKind.DataSource
-                    && context.Kind != CompletionContextKind.Predicate
-                    && context.Kind != CompletionContextKind.TableHint
-                    && context.Kind != CompletionContextKind.QueryHint)
+                if (context.Kind == CompletionContextKind.CreateTableDefinition
+                    || context.Kind == CompletionContextKind.FunctionArguments
+                    || (context.Kind == CompletionContextKind.General
+                        && (context.ResolvedKind == SqlCaretKind.Unknown
+                            || Regex.IsMatch(context.MaskedStatement ?? string.Empty, @"^\s*DECLARE\b", RegexOptions.IgnoreCase))))
                     result.AddRange(DataTypes.Select(t => new CompletionItem { DisplayText = t, InsertText = t, Kind = CompletionItemKind.Type, Description = "data type", Score = 18 }));
             }
             finally { threadCompletionSettings = null; }
-            foreach (CompletionItem item in result) item.ScopeKey = context.MetadataScope;
+            foreach (CompletionItem item in result)
+            {
+                item.ScopeKey = context.MetadataScope;
+                item.UsageContext = context.Kind.ToString();
+            }
             return MergeDuplicates(result);
         }
 
@@ -838,8 +1018,8 @@ namespace MSSQLTool.Completion
         }
 
         /// <summary>Prefix filter and ranking over an already-built candidate list.</summary>
-        internal static List<CompletionItem> FilterCandidates(IEnumerable<CompletionItem> candidates, string prefix)
-            => FilterAndSort(candidates ?? Enumerable.Empty<CompletionItem>(), prefix);
+        internal static List<CompletionItem> FilterCandidates(IEnumerable<CompletionItem> candidates, string prefix, bool explicitRequest = true)
+            => FilterAndSort(candidates ?? Enumerable.Empty<CompletionItem>(), prefix, explicitRequest);
 
         /// <summary>
         /// Resolves a name the way the previous linear
@@ -936,11 +1116,11 @@ namespace MSSQLTool.Completion
             List<KeyValuePair<string, string>> sources = OwnScopeSources(context);
             if (sources.Count == 0) sources = ScopedSources(context);
             var columns = new List<string>();
-            bool qualify = sources.Count > 1;
             foreach (var source in sources)
             {
                 DatabaseObjectMetadata item = FindObject(context, metadata, source.Value);
                 if (item == null) continue;
+                bool qualify = sources.Count > 1 || HasExplicitAlias(source.Key, source.Value);
                 columns.AddRange(item.Columns.Select(c => (qualify ? Quote(source.Key) + "." : string.Empty) + Quote(c.Name)));
             }
             if (columns.Count > 1)
@@ -1068,6 +1248,7 @@ namespace MSSQLTool.Completion
         {
             var result = new List<KeyValuePair<string, string>>();
             if (context == null || string.IsNullOrEmpty(context.DocumentText)) return result;
+            if (context.HasDerivedQueryAliases) return context.Aliases.ToList();
             // Completion runs on the UI thread; the model build is linear but this keeps a huge
             // script from paying for it during a keystroke.  Analysis already owns the big-file path.
             if (context.DocumentText.Length > 150000) return result;
@@ -1083,9 +1264,6 @@ namespace MSSQLTool.Completion
                 {
                     if (string.IsNullOrEmpty(source.Alias) || string.IsNullOrEmpty(source.ObjectName)) continue;
                     result.Add(new KeyValuePair<string, string>(source.Alias, source.ObjectName));
-                    string bare = LastPart(source.ObjectName);
-                    if (!string.IsNullOrEmpty(bare) && !string.Equals(bare, source.Alias, StringComparison.OrdinalIgnoreCase))
-                        result.Add(new KeyValuePair<string, string>(bare, source.ObjectName));
                 }
             }
             catch (Exception ex)
@@ -1165,7 +1343,7 @@ namespace MSSQLTool.Completion
         /// subquery can merely reference.  SELECT * must expand only what its own FROM declares:
         /// inside OUTER APPLY (SELECT * FROM B WHERE A.x = B.x) the star is B's columns, not A's.
         /// </summary>
-        private static List<KeyValuePair<string, string>> OwnScopeSources(CompletionContext context)
+        private static List<KeyValuePair<string, string>> OwnScopeSources(CompletionContext context, bool beforeCaretOnly = false)
         {
             var result = new List<KeyValuePair<string, string>>();
             if (context == null || string.IsNullOrEmpty(context.DocumentText)) return result;
@@ -1180,6 +1358,7 @@ namespace MSSQLTool.Completion
                 SqlScopeTree scope = model.ScopeOf(statement);
                 foreach (SqlSource source in scope.OwnSourcesAt(caret))
                 {
+                    if (beforeCaretOnly && source.Start >= caret) continue;
                     if (string.IsNullOrEmpty(source.Alias) || string.IsNullOrEmpty(source.ObjectName)) continue;
                     result.Add(new KeyValuePair<string, string>(source.Alias, source.ObjectName));
                     string bare = LastPart(source.ObjectName);
@@ -1191,8 +1370,11 @@ namespace MSSQLTool.Completion
             {
                 MSSQLToolPackage._logger?.Debug("COMPLETION own scope failed: " + ex.Message);
             }
-            return CollapseScopes(result);
+            return result;
         }
+
+        private static bool HasExplicitAlias(string alias, string objectName)
+            => !string.Equals(alias, LastPart(objectName), StringComparison.OrdinalIgnoreCase);
 
         private static List<KeyValuePair<string, string>> CollapseScopes(List<KeyValuePair<string, string>> candidates)
         {
@@ -1205,6 +1387,8 @@ namespace MSSQLTool.Completion
                 bool existingIsTableName = string.Equals(LastPart(scopes[existing].Value), scopes[existing].Key, StringComparison.OrdinalIgnoreCase);
                 bool candidateIsAlias = !string.Equals(LastPart(source.Value), source.Key, StringComparison.OrdinalIgnoreCase);
                 if (existingIsTableName && candidateIsAlias) scopes[existing] = source;
+                else if (candidateIsAlias && !scopes.Any(s => string.Equals(s.Key, source.Key, StringComparison.OrdinalIgnoreCase)))
+                    scopes.Add(source);
             }
             return scopes;
         }
@@ -1220,12 +1404,12 @@ namespace MSSQLTool.Completion
             // to qualify every column — a unique "KSBM" came out as "WDDDB.KSBM" just because the
             // statement happened to read two tables.  Collapse by the object each entry resolves to.
             var resolved = new List<KeyValuePair<string, DatabaseObjectMetadata>>();
-            var seenObjects = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var seenAliases = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var source in scopes)
             {
                 DatabaseObjectMetadata obj = FindObject(context, metadata, source.Value);
                 if (obj == null) continue;
-                if (!seenObjects.Add(CleanQualified(obj.QualifiedName))) continue;
+                if (!seenAliases.Add(source.Key)) continue;
                 resolved.Add(new KeyValuePair<string, DatabaseObjectMetadata>(source.Key, obj));
             }
             if (resolved.Count == 0) return;
@@ -1248,11 +1432,10 @@ namespace MSSQLTool.Completion
                 {
                     if (excludeReferenced && IsGroupedColumn(context, source.Key, obj.QualifiedName, column.Name)) continue;
                     CompletionItem item = ColumnItem(column, score, obj);
-                    if (ambiguous.Contains(column.Name))
+                    if (ambiguous.Contains(column.Name) || HasExplicitAlias(source.Key, obj.QualifiedName))
                     {
                         item.InsertText = Quote(source.Key) + "." + Quote(column.Name);
-                        item.DisplayText = source.Key + "." + column.Name;
-                        item.Description = (item.Description ?? string.Empty) + " · " + source.Key;
+                        if (ambiguous.Contains(column.Name)) item.DisplayText = source.Key + "." + column.Name;
                     }
                     result.Add(item);
                 }
@@ -1291,6 +1474,65 @@ namespace MSSQLTool.Completion
             if (column?.IsNullable == true)
                 result.Add(new CompletionItem { DisplayText = "NULL", InsertText = "NULL", Kind = CompletionItemKind.Keyword, Description = type, Score = 80 });
         }
+
+        private static void AddJoinPredicates(List<CompletionItem> result, CompletionContext context, MetadataSnapshot metadata)
+        {
+            var sources = OwnScopeSources(context, beforeCaretOnly: true);
+            if (sources.Count < 2) sources = ScopedSources(context);
+            if (sources.Count < 2) return;
+            // An incomplete ON can leave the parser with implicit table names. Recover only
+            // unambiguous aliases from the text preceding this ON.
+            var written = new CompletionContext();
+            AddAliases(context.MaskedStatement ?? string.Empty, written);
+            for (int i = 0; i < sources.Count; i++)
+            {
+                var entry = sources[i];
+                if (HasExplicitAlias(entry.Key, entry.Value)) continue;
+                var aliases = written.Aliases.Where(pair => HasExplicitAlias(pair.Key, pair.Value)
+                    && ObjectMatches(pair.Value, entry.Value)).Take(2).ToList();
+                if (aliases.Count == 1) sources[i] = new KeyValuePair<string, string>(aliases[0].Key, entry.Value);
+            }
+            var right = sources[sources.Count - 1];
+            var target = FindObject(context, metadata, right.Value);
+            if (target == null) return;
+            var index = metadata.GetIndex();
+            var keys = index.GetForeignKeysBySimpleName(target.Name) ?? new List<ForeignKeyMetadata>();
+            foreach (var left in sources.Take(sources.Count - 1))
+            {
+                var source = FindObject(context, metadata, left.Value);
+                if (source == null) continue;
+                string Operand(string alias, string column) => Quote(alias) + "." + Quote(column);
+                bool foundKey = false;
+                foreach (var fk in keys)
+                {
+                    bool forward = ObjectMatches(fk.ParentObject, source.QualifiedName)
+                        && ObjectMatches(fk.ReferencedObject, target.QualifiedName);
+                    bool reverse = ObjectMatches(fk.ReferencedObject, source.QualifiedName)
+                        && ObjectMatches(fk.ParentObject, target.QualifiedName);
+                    if ((!forward && !reverse) || fk.ParentColumns.Count == 0
+                        || fk.ParentColumns.Count != fk.ReferencedColumns.Count) continue;
+                    foundKey = true;
+                    string condition = string.Join(" AND ", fk.ParentColumns.Select((column, i) =>
+                        Operand(left.Key, forward ? column : fk.ReferencedColumns[i]) + " = "
+                        + Operand(right.Key, forward ? fk.ReferencedColumns[i] : column)));
+                    AddJoinPredicate(result, condition, "join on (foreign key)", 180);
+                }
+                if (foundKey) continue;
+                foreach (var match in InferJoinColumns(source, target))
+                {
+                    string condition = Operand(left.Key, match.SourceColumn) + " = " + Operand(right.Key, match.TargetColumn);
+                    AddJoinPredicate(result, condition, match.IsCustom ? "join on (custom rule)" : "join on (same-name column)",
+                        match.IsCustom ? 165 : 150);
+                }
+            }
+        }
+
+        private static void AddJoinPredicate(List<CompletionItem> result, string condition, string description, int score)
+            => result.Add(new CompletionItem
+            {
+                DisplayText = condition, InsertText = condition, Kind = CompletionItemKind.Join,
+                Description = description, Score = score
+            });
 
         private static void AddPredicateItems(List<CompletionItem> result, CompletionContext context)
         {
@@ -1414,7 +1656,7 @@ namespace MSSQLTool.Completion
             }
 
             foreach (string aliasName in aliases)
-                result.Add(new CompletionItem { DisplayText = aliasName, InsertText = Quote(aliasName), Kind = CompletionItemKind.Column, Description = "SELECT alias", Score = 105 });
+                result.Add(new CompletionItem { DisplayText = aliasName, InsertText = Quote(aliasName), Kind = CompletionItemKind.Column, Description = "SELECT alias", SourceLabel = "select alias", Score = 105 });
         }
 
         private static void AddAlias(List<string> aliases, string value)
@@ -1459,7 +1701,7 @@ namespace MSSQLTool.Completion
         {
             string routine = RoutineTarget(context, metadata);
             var parameters = metadata.ParametersFor(CleanQualified(routine)).Where(p => ObjectMatches(p.ObjectName, routine) && !context.UsedParameters.Contains(p.Name) && !string.IsNullOrEmpty(p.Name)).ToList();
-            result.AddRange(parameters.Select(p => new CompletionItem { DisplayText = p.Name, InsertText = p.Name + " = ", Kind = CompletionItemKind.Parameter, Description = p.TypeDisplay + (p.HasDefaultValue ? " optional" : string.Empty) + (p.IsOutput ? " OUTPUT" : string.Empty), Score = 100 }));
+            result.AddRange(parameters.Select(p => new CompletionItem { DisplayText = p.Name, InsertText = p.Name + " = ", Kind = CompletionItemKind.Parameter, Description = p.TypeDisplay + (p.HasDefaultValue ? " optional" : string.Empty) + (p.IsOutput ? " OUTPUT" : string.Empty), SourceLabel = "routine parameter", Score = 100 }));
             if (parameters.Count > 1 && context.UsedParameters.Count == 0) result.Add(new CompletionItem { DisplayText = "(all parameters)", InsertText = string.Join(", ", parameters.Select((p, i) => p.Name + " = ${" + (i + 1) + ":" + (p.HasDefaultValue ? "DEFAULT" : "NULL") + "}" + (p.IsOutput ? " OUTPUT" : string.Empty))), Kind = CompletionItemKind.Snippet, Description = parameters.Count + " parameters", Score = 130 });
         }
 
@@ -1475,7 +1717,7 @@ namespace MSSQLTool.Completion
             result.Add(new CompletionItem { DisplayText = "NULL", InsertText = "NULL", Kind = CompletionItemKind.Keyword, Description = p?.DataType, Score = 70 });
             if (p?.HasDefaultValue == true)
                 result.Add(new CompletionItem { DisplayText = "DEFAULT", InsertText = "DEFAULT", Kind = CompletionItemKind.Keyword, Description = p.TypeDisplay + " optional parameter", Score = 60 });
-            foreach (var variable in GetDeclaredVariables(context)) result.Add(new CompletionItem { DisplayText = variable.Name, InsertText = variable.Name, Kind = CompletionItemKind.Column, Description = variable.Type + " variable", Score = 80 });
+            foreach (var variable in GetDeclaredVariables(context)) result.Add(new CompletionItem { DisplayText = variable.Name, InsertText = variable.Name, Kind = CompletionItemKind.Column, Description = variable.Type + " variable", SourceLabel = "declared variable", Score = 80 });
         }
 
         private static void AddDeclaredVariables(List<CompletionItem> result, CompletionContext context)
@@ -1487,26 +1729,73 @@ namespace MSSQLTool.Completion
                     InsertText = declaration.Name,
                     Kind = CompletionItemKind.Parameter,
                     Description = declaration.Type + " local variable",
+                    SourceLabel = "declared variable",
                     Score = 88
                 });
         }
 
         private static List<DeclaredVariableInfo> GetDeclaredVariables(CompletionContext context)
         {
-            // Parsing DECLARE statements re-masks the whole batch; the result is
+            // Parsing DECLARE statements re-masks the batch; the result is
             // memoized on the context because both AddDeclaredVariables and
             // AddValues need the same list per completion request.
             List<DeclaredVariableInfo> declarations = context.DeclaredVariables;
             if (declarations != null) return declarations;
-            string batch = SqlTextContext.MaskCommentsAndStrings(context.CurrentBatch ?? string.Empty);
             declarations = new List<DeclaredVariableInfo>();
-            foreach (Match statement in DeclareBodyPattern.Matches(batch))
-                foreach (string part in SplitTopLevel(statement.Groups["body"].Value))
-                {
-                    Match declaration = VariableDeclarationPattern.Match(part.Trim());
-                    if (declaration.Success) declarations.Add(new DeclaredVariableInfo { Name = declaration.Groups["name"].Value, Type = declaration.Groups["type"].Value });
-                }
+            // Declarations from the rest of the batch come first: they are spelled above the
+            // statement window and are still in scope here.
+            if (context.BatchVariables != null)
+                foreach (DeclaredVariableInfo variable in context.BatchVariables)
+                    MergeDeclaredVariable(declarations, variable?.Name, variable?.Type);
+            string batch = SqlTextContext.MaskCommentsAndStrings(context.CurrentBatch ?? string.Empty);
+            ParseDeclaredVariables(declarations, batch);
             context.DeclaredVariables = declarations;
+            return declarations;
+        }
+
+        /// <summary>
+        /// The DECLARE statements in one masked text.  Shared by the statement window (which sees
+        /// the DECLARE of the statement around the caret) and by the editor's batch scan, so both
+        /// read declarations the same way.
+        /// </summary>
+        private static void ParseDeclaredVariables(List<DeclaredVariableInfo> declarations, string maskedText)
+        {
+            string sql = maskedText ?? string.Empty;
+            Match procedure = ProcedureParametersPattern.Match(sql);
+            if (procedure.Success) AddVariableDeclarations(declarations, procedure.Groups["body"].Value);
+            foreach (Match statement in DeclareBodyPattern.Matches(sql))
+                AddVariableDeclarations(declarations, statement.Groups["body"].Value);
+        }
+
+        private static void AddVariableDeclarations(List<DeclaredVariableInfo> declarations, string body)
+        {
+            foreach (string part in SplitTopLevel(body))
+            {
+                Match declaration = VariableDeclarationPattern.Match(part.Trim());
+                if (declaration.Success)
+                    MergeDeclaredVariable(declarations, declaration.Groups["name"].Value, declaration.Groups["type"].Value);
+            }
+        }
+
+        private static void MergeDeclaredVariable(List<DeclaredVariableInfo> declarations, string name, string type)
+        {
+            if (string.IsNullOrWhiteSpace(name)) return;
+            DeclaredVariableInfo existing = declarations.FirstOrDefault(v => string.Equals(v.Name, name, StringComparison.OrdinalIgnoreCase));
+            if (existing == null) declarations.Add(new DeclaredVariableInfo { Name = name, Type = type ?? string.Empty });
+            else existing.Type = type ?? existing.Type;
+        }
+
+        /// <summary>
+        /// Variables declared in the text that precedes the statement window inside the same batch.
+        /// The editor caches the result per batch prefix, so this regex pass runs when the text
+        /// above the caret changes, not on every keystroke.
+        /// </summary>
+        internal static List<DeclaredVariableInfo> CollectDeclaredVariables(string batchPrefix)
+        {
+            var declarations = new List<DeclaredVariableInfo>();
+            string text = batchPrefix ?? string.Empty;
+            if (text.Length == 0) return declarations;
+            ParseDeclaredVariables(declarations, SqlTextContext.MaskCommentsAndStrings(text));
             return declarations;
         }
 
@@ -1640,6 +1929,8 @@ namespace MSSQLTool.Completion
                 return;
             }
             var writable = target.Columns.Where(c => !c.IsIdentity && !c.IsComputed && !string.Equals(c.DataType, "timestamp", StringComparison.OrdinalIgnoreCase) && !string.Equals(c.DataType, "rowversion", StringComparison.OrdinalIgnoreCase)).ToList();
+            if (context.Kind == CompletionContextKind.InsertColumns)
+                writable.RemoveAll(c => context.InsertColumnNames.Contains(c.Name, StringComparer.OrdinalIgnoreCase));
             result.AddRange(writable.Select(c => ColumnItem(c, 90, target)));
             if (writable.Count > 1)
             {
@@ -1648,6 +1939,53 @@ namespace MSSQLTool.Completion
                     : string.Join(", ", writable.Select(c => Quote(c.Name)));
                 result.Add(new CompletionItem { DisplayText = context.Kind == CompletionContextKind.UpdateSet ? "(all column assignments)" : "(all writable columns)", InsertText = insertion, Kind = CompletionItemKind.Snippet, Description = writable.Count + " columns", Score = 120 });
             }
+        }
+
+        private static readonly Regex SelectedInsertColumnsPattern = new Regex(
+            @"\bINSERT\s+(?:INTO\s+)?(?<target>" + Id + @"(?:\s*\.\s*" + Id + @"){0,3})\s*\(\s*(?<columns>"
+            + Id + @"(?:\s*,\s*" + Id + @")*)\s*\)\s*(?:VALUES\s*\((?<values>.*))?$",
+            RegexOptions.IgnoreCase | RegexOptions.Singleline | RegexOptions.Compiled);
+
+        private static string[] ReadInsertColumnNames(string text) => SqlTokenizer.Tokenize(text)
+            .Where(t => t.IsWordLike).Select(SqlTokenizer.Unquote).ToArray();
+
+        private static bool HasClosingValueParenthesis(string text)
+        {
+            int depth = 0;
+            foreach (var token in SqlTokenizer.Tokenize(text))
+            {
+                if (token.Is("(")) depth++;
+                else if (token.Is(")") && --depth < 0) return true;
+            }
+            return false;
+        }
+
+        internal static ColumnMetadata InsertValueColumn(CompletionContext context, MetadataSnapshot metadata)
+        {
+            if (context.ArgumentIndex < 0 || context.ArgumentIndex >= context.InsertColumnNames.Length) return null;
+            var target = FindObject(context, metadata, context.TargetObject);
+            return target?.Columns.FirstOrDefault(c => string.Equals(c.Name,
+                context.InsertColumnNames[context.ArgumentIndex], StringComparison.OrdinalIgnoreCase));
+        }
+
+        private static void AddSelectedInsertValues(List<CompletionItem> result, CompletionContext context, MetadataSnapshot metadata)
+        {
+            if (context.ArgumentIndex >= 0)
+            {
+                AddValues(result, context, metadata);
+                var column = InsertValueColumn(context, metadata);
+                if (!string.IsNullOrWhiteSpace(column?.DefaultDefinition))
+                    AddKeyword(result, "DEFAULT", 130, column.DefaultDefinition);
+                return;
+            }
+            var target = FindObject(context, metadata, context.TargetObject);
+            if (target == null) return;
+            var columns = context.InsertColumnNames.Select(name => target.Columns.FirstOrDefault(c =>
+                string.Equals(c.Name, name, StringComparison.OrdinalIgnoreCase))).ToList();
+            if (columns.Count == 0 || columns.Any(c => c == null)) return;
+            string values = string.Join(", ", columns.Select((c, i) => "${" + (i + 1) + ":NULL}"));
+            result.Add(new CompletionItem { DisplayText = "(VALUES for selected columns)", InsertText = " VALUES (" + values + ")",
+                Kind = CompletionItemKind.Snippet, Description = string.Join(", ", columns.Select(c => c.Name)), Score = 140 });
         }
 
         private static void AddInsertTemplate(List<CompletionItem> result, CompletionContext context, MetadataSnapshot metadata)
@@ -1680,23 +2018,60 @@ namespace MSSQLTool.Completion
 
         private static void AddGeneral(List<CompletionItem> result, CompletionContext context, MetadataSnapshot metadata, List<DatabaseObjectMetadata> objects)
         {
-            AddScopedColumns(result, context, metadata, 60);
-            result.AddRange(objects.Where(o => o.Kind == CompletionItemKind.Function).Select(o => ObjectItem(o, o.IsSystem ? 20 : 45, false)));
-            result.AddRange(BuiltInFunctions.Select(name => new CompletionItem
+            bool statementStart = context.ResolvedKind == SqlCaretKind.StatementStart;
+            if (!statementStart)
             {
-                DisplayText = name, InsertText = name, Kind = CompletionItemKind.Function,
-                // Built on first read: a select list carries ~200 candidates and only the selected
-                // row ever asks for its text.
-                DescriptionProvider = () => FunctionSignature(name),
-                DetailTextProvider = () => FunctionDocumentation(name), Score = 35
-            }));
+                AddScopedColumns(result, context, metadata, 90);
+                result.AddRange(objects.Where(o => o.Kind == CompletionItemKind.Function)
+                    .Select(o => ObjectItem(o, o.IsSystem ? 20 : o.IsExternal ? 30 : 45, false)));
+                result.AddRange(BuiltInFunctions.Select(name => new CompletionItem
+                {
+                    DisplayText = name, InsertText = name, Kind = CompletionItemKind.Function,
+                    DescriptionProvider = () => FunctionSignature(name),
+                    DetailTextProvider = () => FunctionDocumentation(name), Score = 35
+                }));
+            }
+            else
+                result.AddRange(metadata.GetIndex().Procedures.Where(o => !o.IsSystem).Select(o => ObjectItem(o, 24, false)));
             result.AddRange(AllKeywords(CompletionSettings()).Select(k => new CompletionItem
             {
                 DisplayText = k, InsertText = k, Kind = CompletionItemKind.Keyword,
-                DescriptionProvider = () => KeywordDescription(k), Score = 20
+                DescriptionProvider = () => KeywordDescription(k),
+                Score = KeywordScoreAt(context, k)
             }));
-            foreach (var s in SnippetService.GetAllSnippets()) result.Add(new CompletionItem { DisplayText = s.Prefix, InsertText = s.Body, Kind = CompletionItemKind.Snippet, Description = s.Description, Score = 30 });
+            if (context.SnippetsEnabled)
+                foreach (var s in SnippetService.GetAllSnippets()) result.Add(new CompletionItem { DisplayText = s.Prefix, InsertText = s.Body, Kind = CompletionItemKind.Snippet, Description = s.Description, Score = 30 });
         }
+
+        /// <summary>
+        /// True when the keyword can begin a statement: the words the statement window splits on,
+        /// including their compounds ("SELECT DISTINCT", "BEGIN TRANSACTION", "TRUNCATE TABLE").
+        /// </summary>
+        private static bool IsStatementHead(string keyword)
+            => !string.IsNullOrEmpty(keyword)
+               && SqlStatementWindow.Starters.Any(s => keyword.StartsWith(s, StringComparison.OrdinalIgnoreCase));
+
+        /// <summary>
+        /// How a keyword ranks when the caret heads a new statement ("FROM dbo.T ⏎⏎ |").  The verbs
+        /// that start a statement beat the clauses and the type names sharing the letters ("E" must
+        /// reach EXEC before ELSE / END), and the words that continue the statement above still come
+        /// first because a blank line is also a formatting choice ("⏎⏎ W" is a WHERE far more often
+        /// than a WHILE).
+        /// </summary>
+        private static int KeywordScoreAt(CompletionContext context, string keyword)
+        {
+            if (context?.ResolvedKind != SqlCaretKind.StatementStart) return 20;
+            if (SourceTailKeywords.Contains(keyword ?? string.Empty)) return 50;
+            return IsStatementHead(keyword) ? 40 : 20;
+        }
+
+        /// <summary>The keywords that continue a statement whose source is already written.</summary>
+        private static readonly HashSet<string> SourceTailKeywords = new HashSet<string>(new[]
+        {
+            "WHERE", "GROUP BY", "ORDER BY",
+            "JOIN", "INNER JOIN", "LEFT JOIN", "LEFT OUTER JOIN", "RIGHT JOIN", "RIGHT OUTER JOIN",
+            "FULL JOIN", "FULL OUTER JOIN", "CROSS JOIN", "CROSS APPLY", "OUTER APPLY", "APPLY"
+        }, StringComparer.OrdinalIgnoreCase);
 
         /// <summary>
         /// Data types offered as completions (kind Type).  They belong in type positions: a declaration,
@@ -1889,6 +2264,47 @@ namespace MSSQLTool.Completion
         /// <summary>True when the function has a usage note of its own instead of the generic fallback.</summary>
         internal static bool HasUsageNotes(string name) => FunctionDocs.ContainsKey(name ?? string.Empty);
 
+        internal static string BuiltInParameterInfo(string target, int index)
+        {
+            return FormatParameterSignature(FunctionSignature(target), index);
+        }
+
+        internal static string[] BuiltInSignatureVariants(string target, int index)
+        {
+            if (string.Equals(target, "STRING_SPLIT", StringComparison.OrdinalIgnoreCase))
+                return new[] { FormatParameterSignature("STRING_SPLIT(string, separator)", index),
+                    FormatParameterSignature("STRING_SPLIT(string, separator, enable_ordinal)", index) };
+            if (string.Equals(target, "COUNT", StringComparison.OrdinalIgnoreCase))
+                return new[] { FormatParameterSignature("COUNT([ALL|DISTINCT] expression)", index),
+                    FormatParameterSignature("COUNT(*)", index) };
+            return Array.Empty<string>();
+        }
+
+        private static string FormatParameterSignature(string signature, int index)
+        {
+            int start = signature.IndexOf('(');
+            int end = signature.LastIndexOf(')');
+            if (start < 0 || end <= start + 1) return signature;
+            var arguments = new List<string>();
+            int argumentStart = start + 1;
+            int depth = 0;
+            for (int i = argumentStart; i < end; i++)
+            {
+                switch (signature[i])
+                {
+                    case '(': depth++; break;
+                    case ')': depth--; break;
+                    case ',' when depth == 0:
+                        arguments.Add(signature.Substring(argumentStart, i - argumentStart));
+                        argumentStart = i + 1;
+                        break;
+                }
+            }
+            arguments.Add(signature.Substring(argumentStart, end - argumentStart));
+            return signature + Environment.NewLine + string.Join("    ", arguments.Select((argument, position) =>
+                (position == index ? "> " : "  ") + argument.Trim()));
+        }
+
         internal static string FunctionSignature(string name)
         {
             string[] doc;
@@ -1949,11 +2365,11 @@ namespace MSSQLTool.Completion
         private static void AddDataSourceItems(List<CompletionItem> result, CompletionContext context, MetadataSnapshot metadata)
         {
             foreach (DatabaseObjectMetadata source in metadata.GetIndex().DataSources)
-                result.Add(DataSourceItem(source, context, 40));
+                result.Add(DataSourceItem(source, context, source.IsExternal ? 30 : 40));
             // Session-local tables (#temp, derived) are not part of the snapshot index, so add
             // the ones the current statement can see; the list is usually tiny.
             foreach (DatabaseObjectMetadata local in context.LocalObjects)
-                if (IsDataSource(local)) result.Add(DataSourceItem(local, context, 45));
+                if (IsDataSource(local)) result.Add(DataSourceItem(local, context, 65));
             // The shortest way to write a handful of fixed rows is a table value constructor;
             // it belongs in the source list because that is where it is written.
             result.Add(new CompletionItem
@@ -2255,11 +2671,11 @@ namespace MSSQLTool.Completion
                     ? new List<ForeignKeyMetadata>()
                     : foreignKeyCandidates.Where(f => (ObjectMatches(f.ParentObject, targetName) || ObjectMatches(f.ReferencedObject, targetName))
                         && sources.Any(s => ObjectMatches(f.ParentObject, s.Value) || ObjectMatches(f.ReferencedObject, s.Value))).ToList();
-                string targetQualifier = autoAddAliases ? Quote(alias) : Quote(target.Name);
                 string targetInsert = QualifiedInsert(target) + (autoAddAliases ? " AS " + Quote(alias) : string.Empty);
 
                 bool prefixComplete = PrefixCompletesName(context.Prefix, target);
                 bool nameWritten = !prefixComplete && NameAlreadyWritten(context, target);
+                string targetQualifier = autoAddAliases && !nameWritten ? Quote(alias) : Quote(target.Name);
 
                 if (!prefixComplete && !nameWritten)
                 {
@@ -2304,6 +2720,8 @@ namespace MSSQLTool.Completion
                                 DisplayText = "ON " + condition, InsertText = onInsert + condition,
                                 Kind = CompletionItemKind.Join,
                                 Description = match.IsCustom ? "join on (custom rule)" : "join on (same-name column)",
+                                SourceLabel = match.IsCustom ? "custom rule" : "same-name column",
+                                SourceOwner = source.Value,
                                 DetailTextProvider = () => ObjectDetail(target),
                                 Score = match.IsCustom ? onBaseScore + 5 : onBaseScore
                             };
@@ -2314,23 +2732,25 @@ namespace MSSQLTool.Completion
                 }
 
                 foreach (var fk in relationships)
+                foreach (var source in sources.Where(s =>
+                    (ObjectMatches(fk.ParentObject, s.Value) && ObjectMatches(fk.ReferencedObject, targetName))
+                    || (ObjectMatches(fk.ReferencedObject, s.Value) && ObjectMatches(fk.ParentObject, targetName))))
                 {
-                    var source = sources.First(s => ObjectMatches(fk.ParentObject, s.Value) || ObjectMatches(fk.ReferencedObject, s.Value));
                     bool sourceParent = ObjectMatches(fk.ParentObject, source.Value);
 
-                    // One entry per key column pair: DjGuid and DjLsh are separate choices.
-                    for (int i = 0; i < fk.ParentColumns.Count; i++)
+                    if (fk.ParentColumns.Count == 0 || fk.ParentColumns.Count != fk.ReferencedColumns.Count)
+                        continue;
+                    string condition = string.Join(" AND ", Enumerable.Range(0, fk.ParentColumns.Count).Select(i =>
+                        Quote(source.Key) + "." + Quote(sourceParent ? fk.ParentColumns[i] : fk.ReferencedColumns[i])
+                        + " = " + targetQualifier + "." + Quote(sourceParent ? fk.ReferencedColumns[i] : fk.ParentColumns[i])));
+                    yield return new CompletionItem
                     {
-                        string condition = Quote(source.Key) + "." + Quote(sourceParent ? fk.ParentColumns[i] : fk.ReferencedColumns[i])
-                            + " = " + targetQualifier + "." + Quote(sourceParent ? fk.ReferencedColumns[i] : fk.ParentColumns[i]);
-                        yield return new CompletionItem
-                        {
-                            DisplayText = "ON " + condition, InsertText = onInsert + condition,
-                            Kind = CompletionItemKind.Join,
-                            Description = "join on (foreign key)",
-                            DetailTextProvider = () => ObjectDetail(target), Score = onBaseScore + 10
-                        };
-                    }
+                        DisplayText = "ON " + condition, InsertText = onInsert + condition,
+                        Kind = CompletionItemKind.Join,
+                        Description = "join on (foreign key)", SourceLabel = "foreign key",
+                        SourceOwner = fk.ParentObject + " → " + fk.ReferencedObject,
+                        DetailTextProvider = () => ObjectDetail(target), Score = onBaseScore + 10
+                    };
                 }
             }
         }
@@ -2434,11 +2854,26 @@ namespace MSSQLTool.Completion
             {
                 DisplayText = c.Name, InsertText = Quote(c.Name), Kind = CompletionItemKind.Column,
                 Description = c.TypeDisplay + (c.IsNullable ? " null" : " not null"),
+                SourceLabel = "column", SourceOwner = owner?.QualifiedName,
                 DetailTextProvider = () => (owner == null ? string.Empty : owner.QualifiedName + Environment.NewLine) + ColumnDetail(c), Score = score
             };
         }
         private static CompletionItem ContainerItem(string name, CompletionItemKind kind, int score) => new CompletionItem { DisplayText = name, InsertText = Quote(name), Kind = kind, Description = kind.ToString(), Score = score };
-        private static CompletionItem ObjectItem(DatabaseObjectMetadata o, int score, bool omitSchema) => new CompletionItem { DisplayText = omitSchema ? o.Name : o.DisplayQualifiedName, ObjectSource = o, OmitSchema = omitSchema, Kind = o.Kind, Score = score };
+        private static CompletionItem ObjectItem(DatabaseObjectMetadata o, int score, bool omitSchema)
+        {
+            bool catalog = o.IsSystem && (string.Equals(o.Schema, "sys", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(o.Schema, "INFORMATION_SCHEMA", StringComparison.OrdinalIgnoreCase));
+            return new CompletionItem
+            {
+                DisplayText = omitSchema ? o.Name : o.DisplayQualifiedName,
+                ObjectSource = o, OmitSchema = omitSchema, Kind = o.Kind,
+                Score = score + (catalog && omitSchema && o.Name.StartsWith("dm_", StringComparison.OrdinalIgnoreCase) ? 8 : 0),
+                DetailTextProvider = catalog ? (Func<string>)(() => ObjectDetail(o)
+                    + Environment.NewLine + LocalizationManager.T("Catalog rows are limited by metadata visibility. DMV permissions vary by view and SQL Server version.")) : null,
+                SourceLabel = catalog ? "system catalog" : null,
+                SourceOwner = catalog ? o.Schema : null
+            };
+        }
         private static CompletionItem DataSourceItem(DatabaseObjectMetadata o, CompletionContext context, int score)
         {
             CompletionItem item = ObjectItem(o, score, false);
@@ -2500,11 +2935,11 @@ namespace MSSQLTool.Completion
             (string.IsNullOrWhiteSpace(item.Database) ? "" : item.Database + ".") +
             item.Schema;
 
-        private static List<CompletionItem> FilterAndSort(IEnumerable<CompletionItem> items, string prefix)
+        private static List<CompletionItem> FilterAndSort(IEnumerable<CompletionItem> items, string prefix, bool explicitRequest = true)
         {
             List<CompletionItem> list = items as List<CompletionItem>;
             if (list == null) list = items?.ToList() ?? new List<CompletionItem>();
-            return CompletionFilter.Filter(list, prefix, CompletionSettings().maximumItems);
+            return CompletionFilter.Filter(list, prefix, CompletionSettings().maximumItems, explicitRequest);
         }
 
         internal static int MatchItem(CompletionItem item, string prefix)
@@ -2514,7 +2949,7 @@ namespace MSSQLTool.Completion
         {
             string display = item.MatchText;
             int score = MatchScore(display, prefix, allowFuzzy);
-            if (score >= 40 || display.IndexOf('.') < 0) return score;
+            if (score == 60 || display.IndexOf('.') < 0) return score;
             // DataSource candidates display schema-qualified names such as
             // "dbo.WSDD". The acronym and substring channels must also see the
             // bare object name, or typing "WD" suggests "WsdData" after
@@ -2663,6 +3098,54 @@ namespace MSSQLTool.Completion
             return false;
         }
 
+        private static void UseDerivedQueryAliases(string sql, int caret, CompletionContext context)
+        {
+            if (sql.IndexOf('(') < 0) return;
+            var tokens = SqlTokenizer.Tokenize(sql);
+            var open = new Stack<int>();
+            for (int i = 0; i < tokens.Count && tokens[i].Start < caret; i++)
+            {
+                if (tokens[i].Text == "(") open.Push(i);
+                else if (tokens[i].Text == ")" && open.Count > 0) open.Pop();
+            }
+
+            foreach (int index in open)
+            {
+                int previous = index - 1;
+                while (previous >= 0 && tokens[previous].IsComment) previous--;
+                if (previous < 0 || !(tokens[previous].Is("FROM") || tokens[previous].Is("JOIN"))) continue;
+                int first = index + 1;
+                while (first < tokens.Count && tokens[first].IsComment) first++;
+                if (first >= tokens.Count || !tokens[first].Is("SELECT")) continue;
+
+                // A derived table under FROM/JOIN has its own sources. Parse recovery can
+                // lose those sources when the predicate ends at the partially typed column.
+                int end = sql.Length;
+                int depth = 1;
+                for (int i = first; i < tokens.Count; i++)
+                {
+                    if (tokens[i].Text == "(") depth++;
+                    else if (tokens[i].Text == ")" && --depth == 0)
+                    {
+                        end = tokens[i].Start;
+                        break;
+                    }
+                }
+                int start = tokens[first].Start;
+                int offset = Math.Min(caret, end) - start;
+                var inner = SqlDocumentModel.Get(sql.Substring(start, end - start));
+                var sources = inner.ScopeOf(inner.StatementAt(offset)).ReferenceSourcesAt(offset);
+                if (sources.Count == 0) return;
+
+                context.Aliases.Clear();
+                foreach (SqlSource source in sources.OrderBy(source => source.Depth))
+                    if (!string.IsNullOrEmpty(source.DisplayName))
+                        context.Aliases[source.DisplayName] = source.ObjectName ?? source.DisplayName;
+                context.HasDerivedQueryAliases = context.Aliases.Count > 0;
+                return;
+            }
+        }
+
         private static bool IsIdentifierCharacter(char value) =>
             char.IsLetterOrDigit(value) || value == '_' || value == '@' || value == '#' || value == '$';
 
@@ -2735,17 +3218,53 @@ namespace MSSQLTool.Completion
         /// result by prefix hash, so a large script pays this regex pass only when the prefix
         /// actually changes, not on every keystroke.
         /// </summary>
-        internal static List<DatabaseObjectMetadata> CollectSessionLocalObjects(string sessionPrefix)
+        internal static List<DatabaseObjectMetadata> CollectSessionLocalObjects(string sessionPrefix, int batchStart = 0,
+            ConditionalBranches branches = null, int caret = -1)
         {
             var context = new CompletionContext();
             string text = sessionPrefix ?? string.Empty;
             if (text.Length == 0) return context.LocalObjects;
             string masked = SqlTextContext.MaskCommentsAndStrings(text);
-            AddLocalObjects(text, masked, text, masked, context);
+            AddLocalObjects(text, masked, null, masked.Substring(Math.Max(0, Math.Min(batchStart, masked.Length))), context, branches, caret);
             return context.LocalObjects;
         }
 
-        private static void AddLocalObjects(string sessionText, string maskedSession, string currentBatch, string maskedBatch, CompletionContext context)
+        internal static ConditionalBranches FindConditionalBranches(string text)
+        {
+            if (!Regex.IsMatch(text ?? string.Empty, @"\bIF\b", RegexOptions.IgnoreCase)) return null;
+            var result = new ConditionalBranches();
+            var parser = new TSql170Parser(true);
+            using (var reader = new StringReader(text))
+                parser.Parse(reader, out _).Accept(result);
+            return result;
+        }
+
+        internal sealed class ConditionalBranches : TSqlFragmentVisitor
+        {
+            private readonly List<IfStatement> statements = new List<IfStatement>();
+            public override void Visit(IfStatement node) => statements.Add(node);
+
+            internal bool IsApplicable(int position, int caret, out bool conditional)
+            {
+                conditional = false;
+                foreach (IfStatement statement in statements)
+                {
+                    bool inThen = Contains(statement.ThenStatement, position);
+                    bool inElse = Contains(statement.ElseStatement, position);
+                    if (!inThen && !inElse) continue;
+                    if (Contains(inThen ? statement.ElseStatement : statement.ThenStatement, caret)) return false;
+                    if (!Contains(inThen ? statement.ThenStatement : statement.ElseStatement, caret))
+                        conditional = true;
+                }
+                return true;
+            }
+
+            private static bool Contains(TSqlFragment fragment, int position)
+                => fragment != null && position >= fragment.StartOffset && position < fragment.StartOffset + fragment.FragmentLength;
+        }
+
+        private static void AddLocalObjects(string sessionText, string maskedSession, string currentBatch, string maskedBatch,
+            CompletionContext context, ConditionalBranches branches = null, int caret = -1)
         {
             string batch = maskedBatch ?? SqlTextContext.MaskCommentsAndStrings(currentBatch ?? string.Empty);
             foreach (Match m in DeclareTablePattern.Matches(batch)) AddLocal(context, m.Groups["name"].Value, ParseDefinitions(m.Groups["cols"].Value));
@@ -2755,11 +3274,47 @@ namespace MSSQLTool.Completion
             foreach (SelectIntoReference reference in SqlSelectIntoScanner.Find(sql))
                 events.Add(new LocalObjectEvent { Index = reference.Index, Name = reference.Name, Columns = ParseSelect(reference.SelectList).ToList() });
             foreach (Match m in TempAlterPattern.Matches(sql)) events.Add(new LocalObjectEvent { Index = m.Index, Name = m.Groups["name"].Value, Columns = ParseDefinitions(m.Groups["cols"].Value).ToList(), IsAlter = true });
+            foreach (Match m in TempDropColumnsPattern.Matches(sql))
+                events.Add(new LocalObjectEvent { Index = m.Index, Name = m.Groups["name"].Value,
+                    RemovedColumns = Regex.Matches(m.Groups["columns"].Value, Id).Cast<Match>().Select(c => Clean(c.Value)).ToList() });
+            foreach (Match m in TempAlterColumnPattern.Matches(sql))
+                events.Add(new LocalObjectEvent { Index = m.Index, Name = m.Groups["name"].Value, UpdatedColumn = m });
             foreach (Match m in TempDropPattern.Matches(sql)) events.Add(new LocalObjectEvent { Index = m.Index, Name = m.Groups["name"].Value, IsDrop = true });
             foreach (LocalObjectEvent item in events.OrderBy(e => e.Index))
             {
                 string name = Clean(item.Name);
+                if (branches != null)
+                {
+                    if (!branches.IsApplicable(item.Index, caret, out bool conditional)) continue;
+                    if (conditional && !item.IsDrop)
+                    {
+                        // After an IF, only recommend the schema known on every path. A
+                        // conditional ADD proves nothing, but a DROP/ALTER can invalidate a column.
+                        DatabaseObjectMetadata existing = context.LocalObjects.LastOrDefault(o => string.Equals(o.Name, name, StringComparison.OrdinalIgnoreCase));
+                        if (existing != null && item.UpdatedColumn != null)
+                            existing.Columns.RemoveAll(c => string.Equals(c.Name, Clean(item.UpdatedColumn.Groups["column"].Value), StringComparison.OrdinalIgnoreCase));
+                        else if (existing != null && item.RemovedColumns != null)
+                            existing.Columns.RemoveAll(c => item.RemovedColumns.Contains(c.Name, StringComparer.OrdinalIgnoreCase));
+                        continue;
+                    }
+                }
                 if (item.IsDrop) { context.LocalObjects.RemoveAll(o => string.Equals(o.Name, name, StringComparison.OrdinalIgnoreCase)); context.Aliases.Remove(name); }
+                else if (item.RemovedColumns != null || item.UpdatedColumn != null)
+                {
+                    DatabaseObjectMetadata table = context.LocalObjects.LastOrDefault(o => string.Equals(o.Name, name, StringComparison.OrdinalIgnoreCase));
+                    if (table == null) continue;
+                    if (item.RemovedColumns != null)
+                        table.Columns.RemoveAll(c => item.RemovedColumns.Contains(c.Name, StringComparer.OrdinalIgnoreCase));
+                    else
+                    {
+                        Match definition = item.UpdatedColumn;
+                        ColumnMetadata column = table.Columns.Find(c => string.Equals(c.Name, Clean(definition.Groups["column"].Value), StringComparison.OrdinalIgnoreCase));
+                        if (column == null) continue;
+                        column.DataType = definition.Groups["type"].Value;
+                        if (definition.Groups["nullability"].Success)
+                            column.IsNullable = definition.Groups["nullability"].Value.Equals("NULL", StringComparison.OrdinalIgnoreCase);
+                    }
+                }
                 else if (item.IsAlter)
                 {
                     DatabaseObjectMetadata existing = context.LocalObjects.LastOrDefault(o => string.Equals(o.Name, name, StringComparison.OrdinalIgnoreCase));
@@ -2769,7 +3324,16 @@ namespace MSSQLTool.Completion
             }
         }
 
-        private sealed class LocalObjectEvent { public int Index; public string Name; public bool IsDrop; public bool IsAlter; public List<ColumnMetadata> Columns; }
+        private sealed class LocalObjectEvent
+        {
+            public int Index;
+            public string Name;
+            public bool IsDrop;
+            public bool IsAlter;
+            public List<ColumnMetadata> Columns;
+            public List<string> RemovedColumns;
+            public Match UpdatedColumn;
+        }
 
         private static IEnumerable<ColumnMetadata> ParseDefinitions(string value) => SplitTopLevel(value).Select(p => DefinitionColumnPattern.Match(p.Trim())).Where(m => m.Success).Select(m => new ColumnMetadata { Name = Clean(m.Groups["name"].Value), DataType = m.Groups["type"].Value });
         private static IEnumerable<ColumnMetadata> ParseSelect(string value) => SplitTopLevel(value).Select(p => { Match a = SelectAliasNamePattern.Match(p.Trim()); string n = a.Success ? Clean(a.Groups["name"].Value) : Clean(p.Trim().Split('.').Last()); return new ColumnMetadata { Name = n, DataType = string.Empty }; }).Where(c => SimpleWordPattern.IsMatch(c.Name));
@@ -2794,7 +3358,14 @@ namespace MSSQLTool.Completion
         private static string LastPart(string value) => CleanQualified(value).Split('.').LastOrDefault() ?? string.Empty;
         private static string CleanQualified(string value) => DatabaseIdentifier.NormalizeSqlServer(value);
         internal static string Clean(string value) => DatabaseIdentifier.UnquoteSqlServerPart(value);
-        private static string Quote(string value) => CompletionSettings().useSquareBrackets ? "[" + (value ?? string.Empty).Replace("]", "]]" ) + "]" : value ?? string.Empty;
+        private static string Quote(string value)
+        {
+            if (string.IsNullOrEmpty(value)) return value ?? string.Empty;
+            if (value[0] == '@' && value.Skip(1).All(SqlTokenizer.IsIdentifierPart)) return value;
+            bool regular = value[0] != '$' && SqlTokenizer.IsIdentifierStart(value[0])
+                && value.All(SqlTokenizer.IsIdentifierPart) && !SqlTokenizer.IsKeyword(value);
+            return !CompletionSettings().useSquareBrackets && regular ? value : "[" + value.Replace("]", "]]") + "]";
+        }
         internal static string MakeAlias(DatabaseObjectMetadata item, IEnumerable<string> existing, SettingsManager.SqlCompletionSettings settings = null)
         {
             string qualified = CleanQualified(item?.QualifiedName), name = item?.Name ?? "t";

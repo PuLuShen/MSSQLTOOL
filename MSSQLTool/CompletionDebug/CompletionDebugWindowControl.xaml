@@ -1,0 +1,153 @@
+<UserControl x:Class="MSSQLTool.CompletionDebugWindowControl"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+             xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+             mc:Ignorable="d"
+             Name="MyToolWindow"
+             Background="{DynamicResource ToolThemeBackgroundBrush}"
+             Foreground="{DynamicResource ToolThemeForegroundBrush}"
+             MinWidth="760"
+             MinHeight="480">
+    <UserControl.Resources>
+        <ResourceDictionary>
+            <ResourceDictionary.MergedDictionaries>
+                <ResourceDictionary Source="/MSSQLTool;component/Themes/SharedToolWindowTheme.xaml" />
+            </ResourceDictionary.MergedDictionaries>
+
+            <Style x:Key="DebugSectionHeader" TargetType="TextBlock">
+                <Setter Property="FontSize" Value="12" />
+                <Setter Property="FontWeight" Value="SemiBold" />
+                <Setter Property="Margin" Value="0,0,0,5" />
+                <Setter Property="Foreground" Value="{DynamicResource ToolThemeForegroundBrush}" />
+            </Style>
+
+            <Style x:Key="DebugMonoBox" TargetType="TextBox">
+                <Setter Property="IsReadOnly" Value="True" />
+                <Setter Property="AcceptsReturn" Value="True" />
+                <Setter Property="TextWrapping" Value="NoWrap" />
+                <Setter Property="FontFamily" Value="Consolas" />
+                <Setter Property="FontSize" Value="12" />
+                <Setter Property="Padding" Value="4" />
+                <Setter Property="BorderThickness" Value="1" />
+                <Setter Property="BorderBrush" Value="{DynamicResource ToolThemeSubtleBorderBrush}" />
+                <Setter Property="Background" Value="{DynamicResource ToolThemeBackgroundBrush}" />
+                <Setter Property="Foreground" Value="{DynamicResource ToolThemeForegroundBrush}" />
+                <Setter Property="VerticalScrollBarVisibility" Value="Auto" />
+                <Setter Property="HorizontalScrollBarVisibility" Value="Auto" />
+            </Style>
+        </ResourceDictionary>
+    </UserControl.Resources>
+
+    <Grid Margin="10">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="150" />
+        </Grid.RowDefinitions>
+
+        <WrapPanel Grid.Row="0" Orientation="Horizontal" Margin="0,0,0,8">
+            <Button x:Name="RefreshButton"
+                    Content="Refresh"
+                    Padding="12,4"
+                    Style="{StaticResource PrimaryButtonStyle}"
+                    ToolTip="Analyze the caret in the active SQL editor again, without opening the completion popup"
+                    Click="Refresh_Click" />
+            <Button x:Name="CopyAgentButton"
+                    Content="Copy for agent"
+                    Padding="12,4"
+                    Margin="8,0,0,0"
+                    ToolTip="Copy a Markdown report with the parse result, caret, candidates and data source, ready to paste into an agent"
+                    Click="CopyAgent_Click" />
+            <Button x:Name="CopyTextButton"
+                    Content="Copy text"
+                    Padding="12,4"
+                    Margin="8,0,0,0"
+                    ToolTip="Copy the plain-text report"
+                    Click="CopyText_Click" />
+            <CheckBox x:Name="FollowCheckBox"
+                      Content="Follow completion"
+                      IsChecked="True"
+                      Margin="16,0,0,0"
+                      VerticalAlignment="Center"
+                      ToolTip="Update this panel on every completion request from the editor"
+                      Checked="Follow_Changed"
+                      Unchecked="Follow_Changed" />
+            <TextBlock x:Name="StatusText"
+                       Margin="16,0,0,0"
+                       VerticalAlignment="Center"
+                       FontSize="12"
+                       Opacity="0.8"
+                       TextTrimming="CharacterEllipsis" />
+        </WrapPanel>
+
+        <Border Grid.Row="1"
+                Padding="8,6"
+                Margin="0,0,0,8"
+                Background="{DynamicResource ToolThemeHeaderBackgroundBrush}"
+                BorderBrush="{DynamicResource ToolThemeSubtleBorderBrush}"
+                BorderThickness="1"
+                CornerRadius="3">
+            <TextBlock x:Name="SummaryText" TextWrapping="Wrap" FontSize="12" />
+        </Border>
+
+        <Grid Grid.Row="2">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="5*" MinWidth="280" />
+                <ColumnDefinition Width="6" />
+                <ColumnDefinition Width="7*" MinWidth="320" />
+            </Grid.ColumnDefinitions>
+
+            <DockPanel Grid.Column="0">
+                <TextBlock DockPanel.Dock="Top" Text="Parse result and caret" Style="{StaticResource DebugSectionHeader}" />
+                <TextBox x:Name="ParseText" Style="{StaticResource DebugMonoBox}" />
+            </DockPanel>
+
+            <GridSplitter Grid.Column="1" Width="6" HorizontalAlignment="Stretch" Background="Transparent" />
+
+            <DockPanel Grid.Column="2">
+                <TextBlock DockPanel.Dock="Top" Text="Completion results (popup order)" Style="{StaticResource DebugSectionHeader}" />
+                <TextBox x:Name="ItemDetailText"
+                         DockPanel.Dock="Bottom"
+                         Height="52"
+                         Margin="0,6,0,0"
+                         Style="{StaticResource DebugMonoBox}"
+                         VerticalScrollBarVisibility="Auto" />
+                <DataGrid x:Name="ItemsGrid"
+                          AutoGenerateColumns="False"
+                          IsReadOnly="True"
+                          CanUserAddRows="False"
+                          CanUserDeleteRows="False"
+                          CanUserReorderColumns="True"
+                          HeadersVisibility="Column"
+                          GridLinesVisibility="Horizontal"
+                          SelectionMode="Single"
+                          EnableRowVirtualization="True"
+                          Style="{StaticResource ToolThemedDataGridStyle}"
+                          ColumnHeaderStyle="{StaticResource ToolThemedDataGridColumnHeaderStyle}"
+                          RowStyle="{StaticResource ToolThemedDataGridRowStyle}"
+                          CellStyle="{StaticResource ToolThemedDataGridCellStyle}"
+                          SelectionChanged="ItemsGrid_SelectionChanged">
+                    <DataGrid.Columns>
+                        <DataGridTextColumn Header="#" Binding="{Binding Rank}" Width="38" />
+                        <DataGridTextColumn Header="Kind" Binding="{Binding Kind}" Width="80" />
+                        <DataGridTextColumn Header="Suggestion" Binding="{Binding DisplayText}" Width="160" />
+                        <DataGridTextColumn Header="Score" Binding="{Binding TotalScore}" Width="56" />
+                        <DataGridTextColumn Header="Match" Binding="{Binding MatchChannel}" Width="86" />
+                        <DataGridTextColumn Header="Source" Binding="{Binding Source}" Width="200" />
+                        <DataGridTextColumn Header="Insert" Binding="{Binding InsertText}" Width="150" />
+                        <DataGridTextColumn Header="Description" Binding="{Binding Description}" Width="180" />
+                    </DataGrid.Columns>
+                </DataGrid>
+            </DockPanel>
+        </Grid>
+
+        <TextBlock Grid.Row="3"
+                   Text="Data source (metadata snapshot)"
+                   Style="{StaticResource DebugSectionHeader}"
+                   Margin="0,8,0,4" />
+        <TextBox Grid.Row="4" x:Name="DataSourceText" Style="{StaticResource DebugMonoBox}" />
+    </Grid>
+</UserControl>

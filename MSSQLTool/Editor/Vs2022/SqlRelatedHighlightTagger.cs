@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.ComponentModel.Composition;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Media;
@@ -79,8 +80,24 @@ namespace MSSQLTool.Editor.Vs2022
             return brush;
         }
 
+        /// <summary>Brush that hides the marker when the user switched the highlight off.</summary>
+        public static SolidColorBrush CreateTransparentBrush()
+        {
+            var brush = new SolidColorBrush(Colors.Transparent);
+            brush.Freeze();
+            return brush;
+        }
+
+        /// <summary>False when the Colors settings page switched the related-token marker off.</summary>
+        public static bool IsFeatureEnabled
+            => ColorSettingsRuntime.IsEnabled(ColorSettingsCatalog.RelatedHighlightId);
+
         private static Color Build()
         {
+            // A colour picked on the Colors settings page wins over the theme-derived swatch.
+            if (ColorSettingsRuntime.TryGetCustomColor(ColorSettingsCatalog.RelatedHighlightId, out Color custom))
+                return custom;
+
             Color background;
             if (!TryGetThemeBackground(out background)) return LightThemeBlock;
             if (RelativeLuminance(background) >= DarkThemeLuminance) return LightThemeBlock;
@@ -250,6 +267,7 @@ namespace MSSQLTool.Editor.Vs2022
             attach.Start();
 
             buffer.Changed += OnBufferChanged;
+            ColorSettingsRuntime.Changed += OnColorSettingsChanged;
             MSSQLToolPackage._logger?.Info("MSSQLTool: related highlight classifier created");
         }
 
@@ -384,6 +402,7 @@ namespace MSSQLTool.Editor.Vs2022
         private void AnalyzeCore(int version, ITextSnapshot snapshot, int caret, CancellationToken token)
         {
             List<HighlightSpan> found = null;
+            string logDescription = null;
             try
             {
                 if (disposed || token.IsCancellationRequested) return;
@@ -392,6 +411,10 @@ namespace MSSQLTool.Editor.Vs2022
                 // keep it off the UI thread so a 900 KB script cannot stall a keystroke.
                 string text = snapshot.GetText();
                 found = SqlPromptHighlightAnalyzer.Analyze(text, caret);
+                // Built here because the text is already in hand; the colour is added on the UI
+                // thread, where reading the themed swatch is safe.
+                if (ModuleLogSettings.IsEnabled(LogModule.Highlight))
+                    logDescription = HighlightLogDescription.DescribeHighlight(text, caret, found);
             }
             catch (Exception)
             {
@@ -407,7 +430,7 @@ namespace MSSQLTool.Editor.Vs2022
 
             try
             {
-                dispatcher.BeginInvoke(new Action(() => Apply(version, snapshot, found)));
+                dispatcher.BeginInvoke(new Action(() => Apply(version, snapshot, found, logDescription)));
             }
             catch (Exception)
             {
@@ -415,17 +438,20 @@ namespace MSSQLTool.Editor.Vs2022
             }
         }
 
-        private void Apply(int version, ITextSnapshot snapshot, List<HighlightSpan> found)
+        private void Apply(int version, ITextSnapshot snapshot, List<HighlightSpan> found, string logDescription = null)
         {
             if (disposed || version != Volatile.Read(ref analysisVersion)) return;
             if (snapshot != buffer.CurrentSnapshot) return;
 
             var next = new List<ClassificationSpan>();
-            foreach (HighlightSpan item in found)
+            if (RelatedHighlightPalette.IsFeatureEnabled)
             {
-                if (item.Length <= 0 || item.Start < 0) continue;
-                if (item.Start + item.Length > snapshot.Length) continue;
-                next.Add(new ClassificationSpan(new SnapshotSpan(snapshot, item.Start, item.Length), classification));
+                foreach (HighlightSpan item in found)
+                {
+                    if (item.Length <= 0 || item.Start < 0) continue;
+                    if (item.Start + item.Length > snapshot.Length) continue;
+                    next.Add(new ClassificationSpan(new SnapshotSpan(snapshot, item.Start, item.Length), classification));
+                }
             }
 
             if (spanSnapshot == snapshot && SameSpans(spans, next)) return;
@@ -442,6 +468,18 @@ namespace MSSQLTool.Editor.Vs2022
 
             if (firstDraw && next.Count > 0)
                 MSSQLToolPackage._logger?.Info("MSSQLTool: related highlight spans=" + next.Count);
+
+            if (!string.IsNullOrEmpty(logDescription))
+            {
+                try
+                {
+                    MSSQLToolPackage._logger?.Info(logDescription + " color=" + HighlightLogDescription.ColorText(RelatedHighlightPalette.Block));
+                }
+                catch (Exception)
+                {
+                    // Logging must never break the highlight.
+                }
+            }
 
             ClassificationChanged?.Invoke(this, new ClassificationChangedEventArgs(changed));
         }
@@ -513,6 +551,35 @@ namespace MSSQLTool.Editor.Vs2022
         }
 
         /// <summary>
+        /// The Colors settings page saved new colours.  The format map keeps its own copy of the
+        /// swatch, so the new background has to be pushed in and the spans recomputed: switching
+        /// the marker off has to clear the tokens that were already painted.
+        /// </summary>
+        private void OnColorSettingsChanged(object sender, EventArgs e)
+        {
+            try
+            {
+                if (disposed) return;
+                Action apply = () =>
+                {
+                    RelatedHighlightPalette.Invalidate();
+                    ApplyThemeColor();
+                    lastAnalyzedVersion = -1;
+                    lastAnalyzedCaret = -1;
+                    ClearSpansWhenDisabled();
+                    Schedule();
+                };
+
+                if (dispatcher.CheckAccess()) apply();
+                else dispatcher.BeginInvoke(apply);
+            }
+            catch (Exception ex)
+            {
+                FeatureDiagnostics.Report("SQL Highlight", "The related-highlight colour could not be refreshed", ex);
+            }
+        }
+
+        /// <summary>
         /// Pushes the current theme colour into the view's classification format map.  Changing
         /// the exported format definition is not enough: the map snapshots formats when the
         /// editor loads, so an already open view would keep the old swatch until restart.
@@ -531,12 +598,33 @@ namespace MSSQLTool.Editor.Vs2022
 
                 if (formatMap == null) return;
                 TextFormattingRunProperties properties = formatMap.GetTextProperties(classification);
-                formatMap.SetTextProperties(classification, properties.SetBackgroundBrush(RelatedHighlightPalette.CreateBrush()));
+                Brush brush = RelatedHighlightPalette.IsFeatureEnabled
+                    ? (Brush)RelatedHighlightPalette.CreateBrush()
+                    : RelatedHighlightPalette.CreateTransparentBrush();
+                formatMap.SetTextProperties(classification, properties.SetBackgroundBrush(brush));
             }
             catch (Exception ex)
             {
                 FeatureDiagnostics.Report("SQL Highlight", "The related-highlight colour could not be applied", ex);
             }
+        }
+
+        /// <summary>
+        /// Drops the painted tokens as soon as the marker is switched off, instead of waiting for
+        /// the debounced re-analysis: until then the format map would still hold the old swatch.
+        /// </summary>
+        private void ClearSpansWhenDisabled()
+        {
+            if (RelatedHighlightPalette.IsFeatureEnabled) return;
+            if (spans == null || spans.Count == 0) return;
+
+            ITextSnapshot snapshot = buffer.CurrentSnapshot;
+            if (snapshot == null) return;
+
+            SnapshotSpan changed = ChangedSpan(spanSnapshot, spans, snapshot, new List<ClassificationSpan>());
+            spans = new List<ClassificationSpan>();
+            spanSnapshot = snapshot;
+            ClassificationChanged?.Invoke(this, new ClassificationChangedEventArgs(changed));
         }
 
         private void OnBufferChanged(object sender, TextContentChangedEventArgs e) => Schedule();
@@ -584,6 +672,7 @@ namespace MSSQLTool.Editor.Vs2022
             attach.Stop();
             attach.Tick -= OnAttachTick;
             buffer.Changed -= OnBufferChanged;
+            ColorSettingsRuntime.Changed -= OnColorSettingsChanged;
             if (view != null)
             {
                 view.Caret.PositionChanged -= OnCaretPositionChanged;

@@ -306,6 +306,9 @@ namespace MSSQLTool
         private const int ExecutionHistoryCommandId = 4144;
         private const int QueryHistoryTextCommandId = 4165;
 
+        internal static string TranslateCommandCaption(string caption)
+            => TryFindSource(caption, out _, out string localized) ? localized : caption;
+
         private static bool TryFindSource(string value, out string source, out string localized)
         {
             source = null;

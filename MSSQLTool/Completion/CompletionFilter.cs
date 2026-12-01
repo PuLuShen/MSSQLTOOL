@@ -12,9 +12,17 @@ namespace MSSQLTool.Completion
     /// </summary>
     internal static class CompletionFilter
     {
-        public static List<CompletionItem> Filter(IReadOnlyList<CompletionItem> candidates, string prefix, int maximumItems)
+        public static List<CompletionItem> Filter(IReadOnlyList<CompletionItem> candidates, string prefix, int maximumItems, bool explicitRequest = true)
         {
-            string normalizedPrefix = SqlCompletionAnalyzer.Clean(prefix ?? string.Empty).TrimStart('@');
+            string rawPrefix = SqlCompletionAnalyzer.Clean(prefix ?? string.Empty);
+            // The '@' sigil names a variable, so it may not be normalized away without keeping its
+            // meaning.  TrimStart alone turned a bare '@' into an empty prefix, and the predicate
+            // list answered with columns and keywords; once recent-use boosts lifted those columns
+            // above the variable's score, the declared @variable sat below the rows the popup shows.
+            // The variable namespace is therefore decided by the sigil, while the matcher still
+            // compares "@DDHM" against its MatchText ("DDHM").
+            bool variablePrefix = rawPrefix.Length > 0 && rawPrefix[0] == '@';
+            string normalizedPrefix = rawPrefix.TrimStart('@');
             uint prefixMask = PrefixMask(normalizedPrefix);
             int capacity = Math.Max(1, maximumItems);
             var settings = SettingsManager.GetSqlCompletionSettings();
@@ -22,27 +30,32 @@ namespace MSSQLTool.Completion
             // Fuzzy edit-distance is reserved for small lists (columns, keywords, routines).
             // Against 20k tables it was 45 ms for one typo-sized prefix and almost never won.
             bool allowFuzzy = candidates.Count <= 4000;
-            TopNHeap heap = Scan(candidates, normalizedPrefix, prefixMask, capacity, boosts, allowFuzzy);
-            if (heap.Count == 0 && !allowFuzzy && normalizedPrefix.Length >= 3)
-                heap = Scan(candidates, normalizedPrefix, 0, capacity, boosts, true);
+            int minimumMatch = explicitRequest || normalizedPrefix.Length == 0 || normalizedPrefix.Length >= 3
+                ? 0 : normalizedPrefix.Length == 1 ? 30 : 25;
+            TopNHeap heap = Scan(candidates, normalizedPrefix, prefixMask, capacity, boosts, allowFuzzy, minimumMatch, variablePrefix);
+            if (heap.Count == 0 && minimumMatch == 0 && normalizedPrefix.Length >= 3)
+                heap = Scan(candidates, normalizedPrefix, 0, capacity, boosts, true, minimumMatch, variablePrefix);
             return heap.ToSortedList();
         }
 
         private static TopNHeap Scan(IReadOnlyList<CompletionItem> candidates, string prefix, uint prefixMask,
-            int capacity, Dictionary<string, int> boosts, bool allowFuzzy)
+            int capacity, Dictionary<string, int> boosts, bool allowFuzzy, int minimumMatch, bool variablePrefix)
         {
             var heap = new TopNHeap(capacity);
             for (int i = 0; i < candidates.Count; i++)
             {
                 CompletionItem item = candidates[i];
                 if (item == null) continue;
+                // A typed '@' can only be completed by a name that starts with the same sigil:
+                // declared variables, table variables, procedure parameters and @@system values.
+                if (variablePrefix && !(item.DisplayText ?? string.Empty).StartsWith("@", StringComparison.Ordinal)) continue;
                 // One bit test rejects rows that cannot contain the typed letters.  This is the
                 // difference between a 20k-object schema feeling instant and spending ~13 ms
                 // walking every matcher channel for every table.
                 if (prefixMask != 0 && (item.MatchMask & prefixMask) != prefixMask) continue;
                 int match = SqlCompletionAnalyzer.MatchItem(item, prefix, allowFuzzy);
-                if (match < 0) continue;
-                int score = item.Score + match;
+                if (match < minimumMatch) continue;
+                int score = match * 1024 + Math.Max(-400, Math.Min(400, item.Score));
                 if (boosts != null && boosts.Count > 0) score += CompletionUsageStore.Boost(boosts, item);
                 heap.Add(item, score, i);
             }

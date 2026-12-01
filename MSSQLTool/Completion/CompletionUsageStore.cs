@@ -12,7 +12,10 @@ namespace MSSQLTool.Completion
         public string Kind { get; set; }
         public string Display { get; set; }
         public int Count { get; set; }
+        public int Skipped { get; set; }
         public DateTime LastUsedUtc { get; set; }
+        [JsonIgnore]
+        public DateTime? LastUsedLocal => LastUsedUtc == default ? (DateTime?)null : LastUsedUtc.ToLocalTime();
 
         public string Key => (Scope ?? string.Empty) + "|" + (Kind ?? string.Empty) + "|" + (Display ?? string.Empty);
 
@@ -46,13 +49,13 @@ namespace MSSQLTool.Completion
             }
         }
 
-        public static void Record(string scope, CompletionItem item)
+        public static void Record(string scope, CompletionItem item, bool skipped = false)
         {
             if (item == null || string.IsNullOrWhiteSpace(item.DisplayText)) return;
             lock (Gate)
             {
                 EnsureLoaded();
-                string kind = item.Kind.ToString();
+                string kind = item.UsageKind;
                 CompletionUsageEntry entry = entries.FirstOrDefault(e => Matches(e, scope, kind, item.DisplayText));
                 if (entry == null)
                 {
@@ -60,7 +63,12 @@ namespace MSSQLTool.Completion
                     entries.Add(entry);
                 }
 
-                entry.Count = Math.Min(9999, entry.Count + 1);
+                if (skipped) entry.Skipped = Math.Min(4, entry.Skipped + 1);
+                else
+                {
+                    entry.Count = Math.Min(9999, entry.Count + 1);
+                    entry.Skipped = Math.Max(0, entry.Skipped - 1);
+                }
                 entry.LastUsedUtc = DateTime.UtcNow;
                 Trim();
                 Save();
@@ -95,8 +103,8 @@ namespace MSSQLTool.Completion
             lock (Gate)
             {
                 EnsureLoaded();
-                CompletionUsageEntry entry = entries.FirstOrDefault(e => Matches(e, item.ScopeKey, item.Kind.ToString(), item.DisplayText));
-                return entry == null ? 0 : ComputeBoost(entry.Count, entry.LastUsedUtc, DateTime.UtcNow);
+                CompletionUsageEntry entry = entries.FirstOrDefault(e => Matches(e, item.ScopeKey, item.UsageKind, item.DisplayText));
+                return entry == null ? 0 : RankAdjustment(entry, DateTime.UtcNow);
             }
         }
 
@@ -115,7 +123,7 @@ namespace MSSQLTool.Completion
                 if (entries.Count == 0) return map;
                 DateTime now = DateTime.UtcNow;
                 foreach (CompletionUsageEntry entry in entries)
-                    map[entry.Key] = ComputeBoost(entry.Count, entry.LastUsedUtc, now);
+                    map[entry.Key] = RankAdjustment(entry, now);
             }
             return map;
         }
@@ -144,6 +152,10 @@ namespace MSSQLTool.Completion
             else boost += 1;
             return boost;
         }
+
+        private static int RankAdjustment(CompletionUsageEntry entry, DateTime now)
+            => (entry.Count > 0 ? ComputeBoost(entry.Count, entry.LastUsedUtc, now) : 0)
+                - (now - entry.LastUsedUtc <= TimeSpan.FromDays(7) ? 2 * Math.Max(0, Math.Min(4, entry.Skipped)) : 0);
 
         internal static void UseFileForTests(string path)
         {

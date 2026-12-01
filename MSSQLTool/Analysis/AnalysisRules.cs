@@ -16,6 +16,7 @@ namespace MSSQLTool.Analysis
         {
             switch (ruleId)
             {
+                case "insert-values-count": CheckInsertValuesCount(context); break;
                 case "delete-without-where": DeleteWithoutWhere(context); break;
                 case "update-without-where": UpdateWithoutWhere(context); break;
                 case "equals-null": EqualsNull(context); break;
@@ -362,6 +363,28 @@ namespace MSSQLTool.Analysis
                 if (context.IsWord(i, "SELECT") || context.IsSymbol(i, ";")) return -1;
             }
             return -1;
+        }
+
+        private static void CheckInsertValuesCount(RuleContext context)
+        {
+            if (context.Statement == null || !context.IsWord(context.First, "INSERT")) return;
+            var parser = new Microsoft.SqlServer.TransactSql.ScriptDom.TSql170Parser(true);
+            using (var reader = new System.IO.StringReader(context.Text.Substring(context.Statement.Start, context.Statement.Length)))
+            {
+                var script = parser.Parse(reader, out var errors) as Microsoft.SqlServer.TransactSql.ScriptDom.TSqlScript;
+                if (errors.Count != 0 || script == null) return;
+                foreach (var insert in script.Batches.SelectMany(batch => batch.Statements)
+                    .OfType<Microsoft.SqlServer.TransactSql.ScriptDom.InsertStatement>())
+                {
+                    var specification = insert.InsertSpecification;
+                    if (specification.Columns.Count == 0 ||
+                        !(specification.InsertSource is Microsoft.SqlServer.TransactSql.ScriptDom.ValuesInsertSource values)) continue;
+                    foreach (var row in values.RowValues)
+                        if (row.ColumnValues.Count != specification.Columns.Count)
+                            context.Add(RuleCatalog.Find("insert-values-count"), context.Statement.Start + row.StartOffset,
+                                row.FragmentLength, row.ColumnValues.Count, specification.Columns.Count);
+                }
+            }
         }
 
         private static void DuplicateAlias(RuleContext context)

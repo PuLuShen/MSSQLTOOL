@@ -6,6 +6,332 @@
 > The manual release script uses the `## <version>` section below as the GitHub release body.
 > Re-running it for the same version patches the existing release, including this text.
 
+## 5.609
+
+- 修复派生表的子查询中补全字段时混入外层同名字段、按 Tab 未带内层表别名的问题。
+
+## 5.608
+
+- SQL 悬停弹窗的对象类型和提示文字支持插件的八种界面语言。
+
+## 5.607
+
+- 调整补全弹窗尺寸时使用不激活窗口的原生调用，修复在候选列表和参数提示间切换时抢占 SQL 编辑器焦点的问题。
+
+## 5.606
+
+- 自动补全焦点跟踪新增候选列表和弹窗布局检查点，记录焦点转入弹窗时的调用栈。
+
+## 5.605
+
+- 诊断页新增自动补全焦点跟踪，记录编辑器焦点事件和补全窗口关键操作前后的状态。
+
+## 5.604
+
+- 修复编辑函数参数时，补全窗口刷新签名提示可能导致 SQL 编辑器失去键盘焦点的问题。
+
+## 5.603
+
+- 悬停窗口保留完整的脚本和表结构，支持移入弹窗滚动、选中文字和复制。
+
+## 5.602
+
+- 修复表提示之后的括号子查询把谓词补全误识别为锁提示的问题。
+- 悬停按对象类型显示表结构、函数用法、视图和存储过程脚本或字段来源，并限制长内容的预览尺寸。
+
+## 5.601
+
+- 修复存储过程的参数已填完后，在下一行输入多余逗号仍弹出参数提示的问题。
+
+## 5.596
+
+- 点击签名提示可切换 COUNT 和 STRING_SPLIT 的调用形式。
+- 增加 SQL Prompt 连接、剪贴板、日期时间格式和选区标记支持。
+- 增加 INSERT 显式列数与 VALUES 行的检查、系统目录排序权重和权限说明，以及内部语言服务接口。
+
+## 5.595
+
+- 同一外键关系涉及多个查询别名时，分别提供 JOIN 条件候选。
+- 导入片段记录来源文件名，并支持机器名和 GUID 占位符。
+
+## 5.594
+
+- 片段管理器支持预览待导入的快捷词和描述，并显示跳过的重复快捷词。
+
+## 5.593
+
+- SQL 结构符号即时触发补全，遵守自动弹窗设置。改善括号和引号的配对、选区包裹与退格。
+- INSERT 列选择过滤已用列，支持按所选列顺序生成 VALUES，并显示当前值对应的列和类型。
+- 函数和 EXEC 参数提示可独立显示，突出当前参数。
+
+## 5.592
+
+- Typing `(`, `[`, single quotes or double quotes now inserts the matching closing character and keeps the caret between the pair. Typing an existing `)` or `]` moves over it instead of duplicating it.
+- `(` immediately requests SQL completion, including `INSERT INTO table (|)`, without requiring Ctrl+Space.
+
+## 5.591
+
+- 修复后台下载 SQL Server 版本目录后重新显示已隐藏菜单项的问题。设置页勾选状态以保存的偏好为准。
+
+## 5.590
+
+- 自动补全颜色设置新增弹窗边框、分隔线、列表与选中项、详情、参数、底栏及更多图标颜色。弹窗整体不透明度可在 20%–100% 间调整。
+
+## 5.589
+
+- 修复补全弹窗颜色保存后的刷新问题，选中候选项的匹配文字也会应用自定义颜色。
+
+## 5.588
+
+- 最近使用的补全建议移至自动补全设置下方，支持关键词检索、类型与作用域筛选，以及按最近使用或使用次数排序。
+
+## 5.587
+
+- 修正工具与快捷键表格的本地化，补齐代码分析规则的类别翻译。
+- 设置内容横向填满可用区域，工具表格列随窗口伸展，代码分析开关随宽度换行。
+
+## 5.586
+
+- 工具菜单显隐与快捷键改为逐行编辑的表格，设置内容统一从顶部排列。
+- 代码分析规则直接在设置页编辑，并与该页的分析选项一起保存。
+
+## 5.585
+
+- 设置窗口改用左侧导航，语言和存储合并到“常规”。
+- 新增“工具与快捷键”，可按命令设置工具菜单显示状态并修改或清除快捷键。
+
+## 5.583
+
+- 悬停预览核对活动编辑器和对象作用域，跳过链接服务器名称，按连接隔离缓存。
+- 目录查询失败可重试，超时可回退到符合条件的元数据。诊断日志只记录状态和长度。
+
+## 5.582
+
+- 在 JOIN 的 ON 后建议连接条件，外键优先，复合外键可一次插入完整条件。
+- 列补全和 SELECT 星号展开保留已声明的表别名，覆盖 SSF 片段展开后的查询。
+- 独占一行的精确片段可使用配置的展开键直接展开，无需在上一条语句后先补分号。
+
+## 5.581
+
+- 自动补全默认使用 Tab 提交，保留提交键设置。普通输入增加防抖，常用结构触发即时响应。
+- 收紧短前缀匹配，精确匹配优先，减少上下文无关候选和未命中时的元数据查询。
+- 移除补全弹窗标题栏与分类器。默认仅在标识符需要转义时添加方括号。
+- 按连接和 SQL 上下文记录候选使用和跳过行为，可在设置中清除。
+
+## 5.580
+
+### 中文
+
+- **补全调试面板：看到解析器到底解析了什么、解析结果可不可信**
+  - 新增“完整查询文本”区块：显示本次请求看到的整段文本（行号），`>` 标出真正被解析的语句行，`^` 标出光标；顶部说明“查询文本共 N 行，本次请求只解析了第 X–Y 行”，区分“没解析到”与“解析错了”。
+  - 新增“解析缓存”标注：显示本次是命中已有解析结果还是新建解析；配合“刷新”（强制重新解析）可判断问题是否出在缓存键。
+  - 超长脚本（超过 400 行）只显示光标附近的窗口并注明总行数，避免面板被撑爆。
+- **补全调试面板：新增“完整性核对”，判断补全内容是否全面合理**
+  - 候选管道：生成数 → 前缀匹配数 → 实际显示数（上限），并给出被前缀过滤与超出显示上限的数量，区分“没生成”和“生成了但被过滤/截断”。
+  - 列覆盖：把光标处解析出的表（含别名、脚本内表变量/临时表）的全部列与候选中的列对比，列出缺失列与多出的列；有缺口时标 `[!]`。
+  - 变量覆盖：语句级与批级声明变量与候选中的 `@变量` 对比，列出缺失项。
+  - 表来源覆盖：快照内表/视图数量与进入候选的数量；有表却一个都没进候选时直接告警。
+  - 核对结果同时进入“复制文本”与“复制给智能体”的报告（Markdown 表格：核对项 / 期望 / 实际 / 说明）。
+- 新增 2 条回归用例，回归测试 446 通过。
+
+### English
+
+- **Completion Debugger: see what the parser actually parsed, and whether the result can be trusted**
+  - New Complete query text block: the whole text of the request with line numbers, `>` on the lines the parser ran on, `^` under the caret, and a header stating how many lines the query has versus the lines this request parsed — so "never parsed" is distinguishable from "parsed wrong".
+  - New analysis-cache marker: hit (reused parse result) or new analysis this request. Together with Refresh (forced re-analysis) it shows whether a bad list comes from the cache key.
+  - Scripts longer than 400 lines are windowed around the caret with the total line count stated, so the panel stays usable.
+- **Completion Debugger: new coverage check for completeness and reasonableness**
+  - Candidate pipeline: generated → prefix-matched → shown (limit), with how many the prefix dropped and how many exceed the display limit, separating "never generated" from "generated but filtered/truncated".
+  - Column coverage: every column of the table resolved at the caret (including aliases and script-local table variables/temp tables) compared with the columns that reached the list; missing and unexpected names are listed and a gap is flagged with `[!]`.
+  - Variable coverage: statement- and batch-scoped declared variables compared with the `@variables` in the list.
+  - Table source coverage: how many tables/views the snapshot has versus how many reached the list; a snapshot full of tables with nothing offered is flagged.
+  - The checks are included in both Copy text and Copy for agent (Markdown table: check / expected / actual / detail).
+- Two new regression tests; 446 regression tests pass.
+
+## 5.579
+
+### 中文
+
+- **新增“补全调试面板”（独立工具窗口）**
+  - 打开方式：MSSQL Tool 菜单 → 补全调试面板。
+  - 顶部显示光标所在语句（只截取光标附近的行）并用 `^` 标出光标列，同时给出 0 基行列、文档偏移与语句内偏移。
+  - 以可读字段列出解析器/分析器结果：上下文类型、位置解析方式（是否由语法树决定）、所在子句、谓词状态与归属表、前缀与限定符、目标对象及其别名解析、变量、脚本内对象、SELECT 别名、GROUP BY、引用列和解析诊断。
+  - 列出补全候选及其数据来源：排名、`总分 = 基础分 + 匹配分（匹配通道）+ 最近使用加成`、来源（表列、参数、声明变量、别名、关键字、函数、元数据对象等）、插入文本。
+  - 数据源区显示元数据快照的作用域、版本 revision、对象/列/参数数量、加载与发布时间、是否过期或部分加载。
+  - “刷新”在没有补全弹窗的情况下按同一流程重新分析；“跟随”随输入自动更新。
+  - “复制给智能体”一键生成 Markdown 报告（问题描述 + SQL 光标块 + 解析表 + 数据源表 + 结果表），“复制文本”给出纯文本版。
+  - 面板未打开时不构建快照，对每次按键只多一次计数读取，不影响补全性能。
+- 新增 5 条回归用例，回归测试 444 通过。
+
+### English
+
+- **New Completion Debugger tool window**
+  - Open it from the MSSQL Tool menu → 补全调试面板.
+  - The header shows the statement around the caret (trimmed to a window of lines) with `^` under the caret column, plus the 0-based line/column, document offset and offset inside the statement.
+  - The parser/analyzer result is listed as readable fields: context kind, how the position was resolved (parse tree or token scan), enclosing clause, predicate state and owner, prefix and qualifier, target object with alias resolution, variables, script-local objects, SELECT aliases, GROUP BY, referenced columns and parse diagnostics.
+  - The candidate list shows where every row came from: rank, `total = base + match (channel) + recent-use boost`, source (table column, parameter, declared variable, alias, keyword, function, metadata object, …) and the inserted text.
+  - The data-source section reports the metadata snapshot scope, revision, object/column/parameter counts, load and publish times, and whether it is stale or partial.
+  - Refresh re-runs the same pipeline without opening the popup; Follow updates it as you type.
+  - Copy for agent produces one Markdown report (question, SQL block with the caret, parse table, data-source table, result table); Copy text gives the plain-text version.
+  - Nothing is built while the panel is closed, so typing only pays one counter read.
+- Five new regression tests; 444 regression tests pass.
+
+## 5.578
+
+### 中文
+
+- **设置新增“颜色”页，可自定义各类颜色**
+  - 编辑器高亮：相关标识符高亮、匹配括号高亮。可单独启用/关闭，关闭后不再绘制标记；未选颜色前跟随 SSMS 主题，浅色和深色主题下都保持可读。
+  - 补全弹窗：匹配文字强调色，以及表、视图、存储过程、函数、列、关键字六类图标颜色。关闭某一项时回退到内置颜色。
+  - 每一项都支持点击色块取色、单独重置；页面提供“全部重置”和“保存”，标题栏的“恢复默认值”同样对该页生效。
+  - 保存后已打开的 SQL 编辑器立即重绘，补全弹窗下次显示即使用新颜色，无需重启 SSMS。
+  - 颜色统一按 `#RRGGBB` 保存；读取到非法值或未知条目时自动回退默认，旧版本配置升级后外观保持不变。
+- 新增 3 条回归用例，回归测试 439 通过。
+
+### English
+
+- **New Colors page in Settings**
+  - Editor highlights: related-token highlight and matching-parenthesis highlight. Each can be switched off on its own (the marker is then not drawn), and each accepts a custom color; until a color is picked they follow the SSMS theme so light and dark themes stay readable.
+  - Completion popup: the matched-text accent plus the icon colors for tables, views, procedures, functions, columns and keywords. Switching an entry off falls back to the built-in color.
+  - Every entry can be recolored by clicking its swatch and reset on its own; the page adds Reset all and Save, and the Restore defaults button in the title bar covers this page too.
+  - Saving repaints open SQL editors immediately and the popup uses the new colors the next time it opens; no SSMS restart is needed.
+  - Colors are stored as `#RRGGBB`; unreadable values and unknown entries fall back to the defaults, so an upgraded profile looks exactly as before.
+- Three new regression tests; 439 regression tests pass.
+
+## 5.577
+
+### 中文
+
+- **修复输入 `@` 后补全列表不显示变量**
+  - 现象：上方写了 `DECLARE @DDHM VARCHAR(MAX)`，在 `WHERE DDHM = @` 末尾输入 `@`，弹窗里只有 `NOT`、`EXISTS`、表列和函数，看不到 `@DDHM`。变量其实已经在候选集里，只是被排到可视行之外。
+  - 原因：过滤前把前缀 `@` 归一化成了空字符串，`@` 于是被当成“什么都没输入”，整个 `WHERE` 谓词列表都参与排序；列是 85 分，带“最近使用”加权后最多可再加 12 分，而变量是 88 分，于是十几行列把变量挤到第 12 行之后（插入符 `(` 同样被挤下去）。
+  - 现在：前缀以 `@` 开头时只在变量命名空间内过滤和排序，包括已声明变量、表变量、`EXEC` 参数名和 `@@` 系统值。输入 `@` 时 `@DDHM` 直接排在第一位，继续输入 `@D`、`@DD`、`@DDHM` 始终保持首位。
+  - 没有可匹配的变量时列表为空，不再用列和关键字冒充候选。
+- 新增 1 条回归用例（含“最近使用”加权把列抬到变量之上的场景），回归测试 436 通过。
+
+### English
+
+- **Fixed the completion list hiding variables after `@`**
+  - Symptom: with `DECLARE @DDHM VARCHAR(MAX)` above, typing `@` at the end of `WHERE DDHM = @` listed `NOT`, `EXISTS`, table columns and functions but no `@DDHM`. The variable was in the candidate set all along — it was ranked below the visible rows.
+  - Cause: the filter normalized the `@` prefix to an empty string, so `@` counted as “nothing typed” and the whole `WHERE` predicate list took part in ranking. Columns score 85 and can gain up to 12 more points from recent-use history, while the variable scores 88, so a dozen columns pushed it past the twelve visible rows (the `(` row was pushed down the same way).
+  - Now a prefix starting with `@` is filtered and ranked inside the variable namespace only: declared variables, table variables, `EXEC` parameter names and `@@` system values. Typing `@` puts `@DDHM` first, and `@D`, `@DD`, `@DDHM` keep it there.
+  - When no variable matches, the list is empty instead of showing columns and keywords as false candidates.
+- One new regression test (including the recent-use boost that lifted a column above the variable); 436 regression tests pass.
+
+## 5.576
+
+### 中文
+
+- **诊断页新增“高亮与预览”日志开关**
+  - 位置：设置 → 诊断 → 日志模块，新增复选框 `高亮与预览`（英文界面 `Highlight / preview`），默认开启；取消勾选后这些明细不再写入运行日志，不影响其他模块。
+  - 关联高亮：记录光标位置、光标处的词（选中项）、关联高亮项的文字与数量、所在语句（上下文）以及当前主题下的高亮颜色，例如
+    `related highlight caret=9 token='Id' related=2 [c.Id, c] statement='SELECT c.Id FROM dbo.Customer c' color=#C0C0C0`。
+  - 括号匹配：记录光标位置、配对括号的偏移、括号内的内容片段与颜色；离开括号时写 `brace match cleared`。
+  - 只在高亮结果真正变化时写一行，光标在同一 token 内移动不会刷日志。
+- **对象名悬停预览记录**
+  - 同一开关也记录悬停预览：对象名、结果来源（`catalog` 目录查询 / `cache` 命中缓存 / `timeout`、`not found`、`no connection` 等）、缓存是否命中、是否真的弹框、对象类型、源码与说明的长度与首行、列数、耗时，例如
+    `object preview name='dbo.usp_Test' origin=catalog cache=miss shown=True result=Procedure definition=520 description=0 columns=0 source='CREATE PROCEDURE dbo.usp_Test ...' elapsed=38.4ms`。
+- **按 ESC 关闭补全窗口写入日志**
+  - 以前 ESC 只走 `Hide()`，只在测试模式的跟踪里可见；现在同时写入运行日志（归 `Autocomplete` 模块）：
+    `completion dismissed: escape items=12 selected='CustomerName' prefix='Cus'`。
+  - 弹窗未显示时按 ESC 不记录；其他关闭原因（输入、点击、方向键）保持原样，不刷屏。
+- 日志模块由 8 个增至 9 个（新增 `Highlight`，码值 8，旧配置反序列化后新模块默认开启）；回归测试 435 通过（新增 3 条）。
+
+### English
+
+- **New “Highlight / preview” log switch on the Diagnostics page**
+  - Settings → Diagnostics → Log modules gains `Highlight / preview` (Chinese: 高亮与预览), on by default; unchecking it stops these details from reaching the runtime log without touching the other modules.
+  - Related-token highlight: caret offset, the token under the caret, the related tokens with their text and count, the statement context and the themed highlight colour, e.g.
+    `related highlight caret=9 token='Id' related=2 [c.Id, c] statement='SELECT c.Id FROM dbo.Customer c' color=#C0C0C0`.
+  - Parenthesis matching: caret offset, the pair's offsets, a snippet of the parenthesised text and the colour; leaving the parenthesis writes `brace match cleared`.
+  - A line is written only when the highlight result actually changes, so moving inside the same token does not flood the log.
+- **Object-name hover preview is recorded**
+  - The same switch logs the preview: object name, where the result came from (`catalog` query, `cache` hit, `timeout`, `not found`, `no connection`, …), cache hit or miss, whether a popup was shown, the object type, the lengths and first lines of the source and description, the column count and the elapsed time, e.g.
+    `object preview name='dbo.usp_Test' origin=catalog cache=miss shown=True result=Procedure definition=520 description=0 columns=0 source='CREATE PROCEDURE dbo.usp_Test ...' elapsed=38.4ms`.
+- **ESC closing the completion popup is logged**
+  - ESC used to call `Hide()` only, which was visible in the test-mode trace alone; it now also writes a runtime line under the `Autocomplete` module:
+    `completion dismissed: escape items=12 selected='CustomerName' prefix='Cus'`.
+  - Nothing is recorded when the popup is not visible, and the other dismissal reasons keep their existing behaviour.
+- Log modules grow from 8 to 9 (`Highlight`, value 8; the new module defaults to on after an upgrade); 435 regression tests pass (3 new).
+
+## 5.575
+
+### 中文
+
+- **光标靠近括号时高亮配对的括号**
+  - 光标停在 `(` 或 `)` 的左边或右边时，该括号与它的配对括号同时高亮，颜色直接沿用编辑器“大括号匹配（矩形）”的主题色，深浅主题都跟随用户设置。
+  - 按词法记号匹配：字符串、`--` 行注释、`/* */` 块注释以及 `[标识符]` 内的括号不参与配对，`SELECT '(' + ')'` 不会被当成一对。
+  - 嵌套时高亮最内层的一对；光标移到别处立即取消高亮，只重绘这两个字符，不会让整篇脚本重新着色。
+  - 大脚本也能保持输入流畅：仅在文本发生变化时做一次词法扫描，光标移动复用括号位置缓存，分析在后台线程完成。
+- **悬停对象名显示源码 / 说明预览**
+  - 光标停在存储过程、视图、触发器、函数等对象名上时，显示预览框：对象类型、完整对象名、`MS_Description` 说明，以及模块源码。
+  - 支持 `dbo.名字`、`[dbo].[带空格 名字]`、`OtherDb.dbo.名字` 等多段写法；关键字、字符串、注释、变量 `@x`、临时表 `#t` 和单字母别名都不会误弹。
+  - 表等没有源码的对象改为列出列名与类型；加密对象提示“源码不可用”；没有任何可显示内容时不弹框。
+  - 一次悬停只发一条目录查询，按“服务器+数据库+架构+名称”缓存 5 分钟，执行 DDL 或元数据刷新时立即失效；单次查询 5 秒超时，悬停最多等待 2 秒，超时后台继续取并下次命中缓存。
+  - 名称识别只读取光标所在行，不在悬停时复制整篇文档。
+- 回归测试 432 通过（新增 6 条：括号配对、嵌套、字符串与注释排除、对象名识别与拒绝、预览文本格式化）。
+
+### English
+
+- **Matching parenthesis is highlighted next to the caret**
+  - With the caret immediately before or after a `(` or `)`, that parenthesis and its partner are highlighted, using the colour of the editor's own “Brace Matching (Rectangle)” entry so light and dark themes follow the user's setting.
+  - Matching runs over lexical tokens: parentheses inside a string, a `--` comment, a `/* */` comment or a `[bracketed identifier]` never pair, so `SELECT '(' + ')'` has nothing to highlight.
+  - Nested parentheses highlight the innermost pair; moving the caret clears the marker and only those two characters are invalidated, so the rest of the script is not recoloured.
+  - Large scripts stay responsive: the lexical scan runs once per text change on a background thread, caret moves reuse the cached parenthesis positions, and only the two single-character spans are repainted.
+- **Hovering an object name previews its source or description**
+  - Hovering a procedure, view, trigger or function name shows a popup with the object type, the qualified name, the `MS_Description` text and the module source.
+  - `dbo.Name`, `[dbo].[Name With Spaces]` and `OtherDb.dbo.Name` are understood; keywords, strings, comments, `@variables`, `#temp` tables and one-letter aliases never trigger it.
+  - Objects without source (tables) list their columns and types instead; encrypted modules say the source is unavailable; nothing is shown when there is nothing to show.
+  - One catalog query per hovered name, cached for five minutes per server/database/schema/name and dropped as soon as DDL runs or the metadata cache is refreshed; the query times out after 5 seconds and the hover waits at most 2 seconds while the load finishes in the background for the next hover.
+  - The name is read from the hovered line only — no full-document copy on hover.
+- 432 regression tests pass (6 new: pairing, nesting, literal/comment exclusion, name detection and rejection, preview text).
+
+## 5.574
+
+### 中文
+
+- **空行后的新语句不再被当成表别名**
+  - 修复：`SELECT *` / `FROM View_DSSJD` 后空一行再输入 `E`、`EX`、`EXE`，弹窗给的是 `WITH (INDEX(...))`、`NTEXT`、`TEXT`（把 `E` 当成 `View_DSSJD` 的别名、位置判成 FROM 尾部），输入到 `EXE` 时更是 0 条候选直接隐藏。
+  - 现在：光标所在行上一行为空行、且该词是语句开头关键字的前缀时，位置识别为“新语句开头”（`resolved=StatementStart`），候选为 `EXEC`、`EXECUTE`、`EXECUTE AS` 等，`E`/`EX`/`EXE` 都排在最前；补全完整关键字后照旧进入存储过程补全。
+  - 语句开头的排序：能起句的动词优先于同字母的子句/类型（`E` 优先给 `EXEC` 而不是 `ELSE`/`END`），但仍保留上一条语句的延续词（`⏎⏎ W` 仍以 `WHERE` 开头，`⏎⏎ INNER JOIN` 仍以 `INNER JOIN` 开头）。
+  - 单换行不变：`FROM dbo.T` 下一行（不空行）的 `E` 仍是别名位置，候选仍是表提示/连接。
+  - 续写不误判：`INSERT … ⏎⏎ SELECT`、`WITH cte … ⏎⏎ SELECT`、`UPDATE … ⏎⏎ SET`、`… UNION ALL ⏎⏎ SELECT` 仍按同一条语句处理（与语句窗口的续接规则同一实现）。
+- 新增 1 条回归用例与 2 条语料用例；回归测试 426 通过。
+
+### English
+
+- **A new statement after a blank line is no longer read as a table alias**
+  - Fixed: after `SELECT *` / `FROM View_DSSJD`, an empty line and then `E`, `EX` or `EXE` offered `WITH (INDEX(...))`, `NTEXT`, `TEXT` — `E` was taken as an alias of `View_DSSJD` and the caret as the tail of its FROM clause — and `EXE` matched nothing, so the popup hid itself.
+  - Now a word that begins a line following an empty line and spells the start of a statement keyword is resolved as the head of a new statement (`resolved=StatementStart`), so `E`, `EX` and `EXE` list `EXEC`, `EXECUTE`, `EXECUTE AS` first, and the completed keyword still opens procedure completion.
+  - Ranking at a statement head: verbs that can start a statement outrank the clauses and type names sharing the letters (`E` reaches `EXEC` before `ELSE`/`END`), while the words that continue the statement above stay on top (`⏎⏎ W` is still `WHERE` first, `⏎⏎ INNER JOIN` is still `INNER JOIN`).
+  - A single line break changes nothing: `E` on the line below `FROM dbo.T` is still the alias position with table hints and joins.
+  - Continuations are never misread: `INSERT … ⏎⏎ SELECT`, `WITH cte … ⏎⏎ SELECT`, `UPDATE … ⏎⏎ SET` and `… UNION ALL ⏎⏎ SELECT` stay one statement, decided by the same rule the statement window uses.
+- One new regression test and two corpus rows; 426 regression tests pass.
+
+## 5.573
+
+### 中文
+
+- **上一行声明的变量现在会出现在补全里**
+  - 修复：`DECLARE @CS INT` 写在第 1 行、光标停在下面的 `SELECT ` 时，弹窗里没有 `@CS`。补全只分析光标所在语句，而变量声明在语句窗口之外，于是整条 `DECLARE` 被漏掉。
+  - 现在按批处理（batch）收集变量：保留语句窗口按语句分析的开销，另外从上一个 `GO` 到当前语句之间扫描 `DECLARE`，两者合并后作为可见变量。
+  - `@` 前缀过滤同样生效：输入 `@C` 时 `@CS` 排在最前，`@CS` 输完仍是首选项。
+- **变量作用域按批处理划分**
+  - 跨过 `GO` 的旧变量不会被建议；同一批内声明在 `DECLARE @t TABLE (...)`、`DECLARE @a INT, @b nvarchar(20)` 中的多个变量都会列出。
+  - 前缀扫描按批前缀哈希缓存，在当前语句内打字不会重复扫描。
+- 新增两条回归用例；回归测试 425 通过。
+
+### English
+
+- **Variables declared on a previous line are suggested again**
+  - Fixed: with `DECLARE @CS INT` on line 1 and the caret in the `SELECT ` below, the popup listed no `@CS`. Completion analyzes only the statement around the caret, and the declaration sits outside that window, so the whole `DECLARE` was skipped.
+  - Variables are now collected per batch: the statement window keeps the per-statement analysis cost, while the text between the last `GO` and the current statement is scanned for `DECLARE` and merged into the visible set.
+  - Filtering by `@` works with it: typing `@C` puts `@CS` first, and `@CS` stays selected once fully typed.
+- **Variable scope follows the batch**
+  - Variables from before a `GO` are not suggested; several declarations in one batch (`DECLARE @t TABLE (...)`, `DECLARE @a INT, @b nvarchar(20)`) are all listed.
+  - The prefix scan is cached by batch-prefix hash, so typing inside the current statement does not rescan it.
+- Two new regression assertions; 425 regression tests pass.
+
 ## 5.570
 
 ### 中文

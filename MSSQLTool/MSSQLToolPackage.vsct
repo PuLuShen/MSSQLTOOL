@@ -120,6 +120,7 @@
         <Parent guid="guidMSSQLToolPackageCmdSet" id="ToolsSubMenuGroup_Format" />
         <Icon guid="guidImagesMagicWand" id="bmpMagicWand" />
         <CommandFlag>IconAndText</CommandFlag>
+        <CommandFlag>DynamicVisibility</CommandFlag>
         <Strings>
           <ButtonText>格式化查询</ButtonText>
           <LocCanonicalName>MSSQLTool.FormatQuery</LocCanonicalName>
@@ -148,6 +149,7 @@
         <Parent guid="guidMSSQLToolPackageCmdSet" id="ToolsSubMenuGroup_Export" />
         <Icon guid="guidExportGridToTempTable" id="bmpExportGridToTempTable" />
         <CommandFlag>IconAndText</CommandFlag>
+        <CommandFlag>DynamicVisibility</CommandFlag>
         <Strings>
           <ButtonText>将结果网格导出为临时表</ButtonText>
           <LocCanonicalName>MSSQLTool.ExportGridAsTempTable</LocCanonicalName>
@@ -158,6 +160,7 @@
         <Parent guid="guidMSSQLToolPackageCmdSet" id="ToolsSubMenuGroup_Script" />
         <Icon guid="guidImagesTemplate" id="bmpTemplate" />
         <CommandFlag>IconAndText</CommandFlag>
+        <CommandFlag>DynamicVisibility</CommandFlag>
         <Strings>
           <ButtonText>在新窗口生成对象定义脚本</ButtonText>
           <LocCanonicalName>MSSQLTool.ScriptSelectedObject</LocCanonicalName>
@@ -168,6 +171,7 @@
         <Parent guid="guidMSSQLToolPackageCmdSet" id="ToolsSubMenuGroup_Script2" />
         <Icon guid="guidSearch" id="bmpSearch" />
         <CommandFlag>IconAndText</CommandFlag>
+        <CommandFlag>DynamicVisibility</CommandFlag>
         <Strings>
           <ButtonText>快速搜索</ButtonText>
           <LocCanonicalName>MSSQLTool.QuickSqlSearch</LocCanonicalName>
@@ -179,6 +183,7 @@
         <Parent guid="guidMSSQLToolPackageCmdSet" id="ToolsSubMenuGroup_Script2" />
         <Icon guid="guidSnippet" id="bmpSnippet" />
         <CommandFlag>IconAndText</CommandFlag>
+        <CommandFlag>DynamicVisibility</CommandFlag>
         <Strings>
           <ButtonText>代码片段管理器</ButtonText>
         </Strings>
@@ -186,6 +191,7 @@
 
       <Button guid="guidMSSQLToolPackageCmdSet" id="AnalysisResultsCommand" priority="0x0012" type="Button">
         <Parent guid="guidMSSQLToolPackageCmdSet" id="ToolsSubMenuGroup_Script2" />
+        <CommandFlag>DynamicVisibility</CommandFlag>
         <Strings>
           <ButtonText>代码分析</ButtonText>
           <LocCanonicalName>MSSQLTool.CodeAnalysis</LocCanonicalName>
@@ -195,6 +201,7 @@
 
       <Button guid="guidMSSQLToolPackageCmdSet" id="FixAtCaretCommand" priority="0x0013" type="Button">
         <Parent guid="guidMSSQLToolPackageCmdSet" id="ToolsSubMenuGroup_Script2" />
+        <CommandFlag>DynamicVisibility</CommandFlag>
         <Strings>
           <ButtonText>修复光标处的问题</ButtonText>
           <LocCanonicalName>MSSQLTool.FixAtCaret</LocCanonicalName>
@@ -215,6 +222,7 @@
         <Parent guid="guidMSSQLToolPackageCmdSet" id="ToolsSubMenuGroup_Script" />
         <Icon guid="guidSelect" id="bmpSelect" />
         <CommandFlag>IconAndText</CommandFlag>
+        <CommandFlag>DynamicVisibility</CommandFlag>
         <Strings>
           <ButtonText>选择当前语句</ButtonText>
           <LocCanonicalName>MSSQLTool.SelectCurrentStatement</LocCanonicalName>
@@ -226,6 +234,7 @@
         <Parent guid="guidMSSQLToolPackageCmdSet" id="ToolsSubMenuGroup_Script" />
         <Icon guid="guidToggleBlockComment" id="bmpToggleBlockComment" />
         <CommandFlag>IconAndText</CommandFlag>
+        <CommandFlag>DynamicVisibility</CommandFlag>
         <Strings>
           <ButtonText>切换块注释</ButtonText>
           <LocCanonicalName>MSSQLTool.ToggleBlockComment</LocCanonicalName>
@@ -235,6 +244,7 @@
 
       <Button guid="guidMSSQLToolPackageCmdSet" id="RenameSymbolCommand" priority="0x0026" type="Button">
         <Parent guid="guidMSSQLToolPackageCmdSet" id="ToolsSubMenuGroup_Script" />
+        <CommandFlag>DynamicVisibility</CommandFlag>
         <Strings>
           <ButtonText>重命名</ButtonText>
           <LocCanonicalName>MSSQLTool.RenameSymbol</LocCanonicalName>
@@ -244,6 +254,7 @@
 
       <Button guid="guidMSSQLToolPackageCmdSet" id="QualifyObjectNamesCommand" priority="0x0027" type="Button">
         <Parent guid="guidMSSQLToolPackageCmdSet" id="ToolsSubMenuGroup_Script" />
+        <CommandFlag>DynamicVisibility</CommandFlag>
         <Strings>
           <ButtonText>为对象名添加架构</ButtonText>
           <LocCanonicalName>MSSQLTool.QualifyObjectNames</LocCanonicalName>
@@ -272,6 +283,7 @@
         <Parent guid="guidMSSQLToolPackageCmdSet" id="ToolsSubMenuGroup_Script2" />
         <Icon guid="guidQueryHistory" id="bmpQueryHistory" />
         <CommandFlag>IconAndText</CommandFlag>
+        <CommandFlag>DynamicVisibility</CommandFlag>
         <Strings>
           <ButtonText>查询历史</ButtonText>
           <LocCanonicalName>MSSQLTool.QueryTextHistory</LocCanonicalName>
@@ -283,6 +295,7 @@
         <Parent guid="guidMSSQLToolPackageCmdSet" id="ToolsSubMenuGroup_Script2" />
         <Icon guid="guidQueryHistory" id="bmpQueryHistory" />
         <CommandFlag>IconAndText</CommandFlag>
+        <CommandFlag>DynamicVisibility</CommandFlag>
         <Strings>
           <ButtonText>执行历史</ButtonText>
         </Strings>
@@ -292,6 +305,7 @@
         <Parent guid="guidMSSQLToolPackageCmdSet" id="ToolsSubMenuGroup_Script" />
         <Icon guid="guidStatisticsSummary" id="bmpStatisticsSummary" />
         <CommandFlag>IconAndText</CommandFlag>
+        <CommandFlag>DynamicVisibility</CommandFlag>
         <Strings>
           <ButtonText>统计信息摘要</ButtonText>
           <ToolTipText>打开最近捕获的 SET STATISTICS IO/TIME 输出摘要。</ToolTipText>
@@ -301,6 +315,7 @@
       <Button guid="guidMSSQLToolPackageCmdSet" id="HealthDashboardServerCommand" priority="0x0000" type="Button">
         <Parent guid="guidMSSQLToolPackageCmdSet" id="ToolsSubMenuGroup_Health" />
         <Icon guid="guidServerHealth" id="bmpServerHealth" />
+        <CommandFlag>DynamicVisibility</CommandFlag>
         <Strings>
           <ButtonText>服务器健康面板</ButtonText>
         </Strings>
@@ -321,6 +336,7 @@
         <Parent guid="guidMSSQLToolPackageCmdSet" id="ToolsSubMenuGroup_DataTransfer" />
         <Icon guid="guidDataTransfer" id="bmpDataTransfer" />
         <!--<CommandFlag>DefaultInvisible</CommandFlag>-->
+        <CommandFlag>DynamicVisibility</CommandFlag>
         <Strings>
           <ButtonText>数据传输</ButtonText>
         </Strings>
@@ -330,6 +346,7 @@
         <Parent guid="guidMSSQLToolPackageCmdSet" id="ToolsSubMenuGroup_DataTransfer" />
         <Icon guid="guidDatabaseScripter" id="bmpDatabaseScripter" />
         <!--<CommandFlag>DefaultInvisible</CommandFlag>-->
+        <CommandFlag>DynamicVisibility</CommandFlag>
         <Strings>
           <ButtonText>同步到 GitHub</ButtonText>
         </Strings>
@@ -351,6 +368,7 @@
         <Parent guid="guidMSSQLToolPackageCmdSet" id="ToolsSubMenuGroup_Script2" />
         <Icon guid="guidRefresh" id="bmpRefresh" />
         <CommandFlag>IconAndText</CommandFlag>
+        <CommandFlag>DynamicVisibility</CommandFlag>
         <Strings>
           <ButtonText>刷新补全缓存</ButtonText>
           <LocCanonicalName>MSSQLTool.RefreshCompletionMetadata</LocCanonicalName>
@@ -358,10 +376,21 @@
         </Strings>
       </Button>
 
+      <Button guid="guidMSSQLToolPackageCmdSet" id="CompletionDebugCommand" priority="0x0340" type="Button">
+        <Parent guid="guidMSSQLToolPackageCmdSet" id="ToolsSubMenuGroup_Script2" />
+        <CommandFlag>DynamicVisibility</CommandFlag>
+        <Strings>
+          <ButtonText>补全调试面板</ButtonText>
+          <LocCanonicalName>MSSQLTool.CompletionDebug</LocCanonicalName>
+          <ToolTipText>打开 SQL 补全调试面板：显示光标处的解析结果、补全候选及其数据来源，可一键复制给智能体分析</ToolTipText>
+        </Strings>
+      </Button>
+
       <Button guid="guidMSSQLToolPackageCmdSet" id="SchemaCompareCommand" priority="0x0000" type="Button">
         <Parent guid="guidMSSQLToolPackageCmdSet" id="ToolsSubMenuGroup_Compare" />
         <Icon guid="guidCompareSchemas" id="bmpCompareSchemas" />
         <CommandFlag>IconAndText</CommandFlag>
+        <CommandFlag>DynamicVisibility</CommandFlag>
         <Strings>
           <ButtonText>结构对比</ButtonText>
           <LocCanonicalName>MSSQLTool.SchemaCompare</LocCanonicalName>
@@ -504,6 +533,7 @@
       <IDSymbol name="RenameSymbolContextMenu" value="4166" />
       <IDSymbol name="QualifyObjectNamesContextMenu" value="4167" />
       <IDSymbol name="ToggleBlockCommentCommand" value="4155" />
+      <IDSymbol name="CompletionDebugCommand" value="4168" />
 
       <IDSymbol name="SnippetManagerCommand" value="4153" />
 

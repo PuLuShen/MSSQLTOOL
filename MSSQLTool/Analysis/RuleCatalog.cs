@@ -15,6 +15,10 @@ namespace MSSQLTool.Analysis
         private static readonly List<RuleDefinition> Rules = new List<RuleDefinition>
         {
             // ---- A: correctness / safety / performance, enabled by default -------------------
+            Rule("insert-values-count", "correctness", AnalysisSeverity.Error, true,
+                "INSERT 列和值数量不一致", "INSERT column and value counts differ",
+                "VALUES 行包含 {0} 个值，但 INSERT 声明了 {1} 列。", "VALUES row contains {0} values for {1} INSERT columns.",
+                "使每行值的数量与显式列清单一致。", "Match each row to the explicit column list."),
             Rule("delete-without-where", "correctness", AnalysisSeverity.Error, true,
                 "DELETE 缺少 WHERE", "DELETE without WHERE",
                 "DELETE 语句没有 WHERE 条件，会删除表中的所有行。", "This DELETE has no WHERE clause and removes every row.",

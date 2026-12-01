@@ -57,6 +57,7 @@ namespace MSSQLTool
     [ProvideMenuResource("Menus.ctmenu", 1)]
     [ProvideToolWindow(typeof(SettingsWindow))]
     [ProvideToolWindow(typeof(AboutWindow))]
+    [ProvideToolWindow(typeof(CompletionDebugWindow))]
     [ProvideToolWindow(typeof(HealthDashboard_Server))]
     [ProvideToolWindow(typeof(DataTransferWindow))]
     [ProvideToolWindow(typeof(SqlServerBuildsWindow))]
@@ -381,6 +382,7 @@ namespace MSSQLTool
                 await RefreshCompletionMetadataCommand.InitializeAsync(this);
                 await SettingsWindowCommand.InitializeAsync(this);
                 await AboutWindowCommand.InitializeAsync(this);
+                await CompletionDebugWindowCommand.InitializeAsync(this);
                 await ScriptSelectedObject.InitializeAsync(this);
                 await ExportGridToAsInsertsCommand.InitializeAsync(this);
                 await HealthDashboard_ServerCommand.InitializeAsync(this);
@@ -405,6 +407,7 @@ namespace MSSQLTool
             await MSSQLTool.Rendering.AnalysisResultsCommand.InitializeAsync(this);
             await MSSQLTool.Rendering.FixAtCaretCommand.InitializeAsync(this);
                 await MSSQLTool.Results.ResultsPanelCommand.InitializeAsync(this);
+                ShortcutManager.InitializeToolMenu(await GetServiceAsync(typeof(IMenuCommandService)) as IMenuCommandService);
 
                 UpdateChecker.ScheduleCheck(this, SettingsManager.GetEnableUpdateChecks());
 
@@ -436,6 +439,8 @@ namespace MSSQLTool
                 // exist so a failure there cannot stop the package from loading.
                 try { QueryTextCaptureService.Initialize(this, application); }
                 catch (Exception captureError) { _logger?.Error(captureError, "Query text capture could not start."); }
+                try { QueryTabSessionService.Initialize(application); }
+                catch (Exception tabError) { _logger?.Error(tabError, "Query tab history could not start."); }
 
                 // The active-window monitor was written but never started, so the metadata prefetch
                 // it performs was dead code. Starting it here makes connection changes warm the cache;
@@ -505,8 +510,8 @@ namespace MSSQLTool
             try
             {
                 // The build catalog comes from the network; do not hold package
-                // initialization open for it. Show the menu entry whenever the
-                // download finishes (or stay hidden when it fails).
+                // initialization open for it. Apply the current menu preference
+                // when the download finishes, since it may change while loading.
                 _ = Task.Run(async () =>
                 {
                     try
@@ -514,7 +519,8 @@ namespace MSSQLTool
                         SQLBuildsDataInfo = SQLBuilds.DownloadSqlServerBuildInfo();
                         await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync(DisposalToken);
                         MenuCommand CmdSqlServerBuilds = m_plugin?.MenuCommandService?.FindCommand(new CommandID(SqlServerBuildsWindowCommand.CommandSet, SqlServerBuildsWindowCommand.CommandId));
-                        if (CmdSqlServerBuilds != null) CmdSqlServerBuilds.Visible = true;
+                        if (CmdSqlServerBuilds != null)
+                            CmdSqlServerBuilds.Visible = SettingsManager.IsToolMenuEntryVisible(SqlServerBuildsWindowCommand.CommandId);
                     }
                     catch (Exception ex)
                     {
@@ -558,6 +564,7 @@ namespace MSSQLTool
                     m_queryExecuteEvent = null;
                 }
                 QueryTemplateLibrary.Instance.Dispose();
+                QueryTabSessionService.Shutdown();
                 QueryTextCaptureService.Shutdown();
                 AppDomain.CurrentDomain.AssemblyResolve -= CurrentDomain_AssemblyResolve;
                 GridAccess.RestoreNativeAppearance();

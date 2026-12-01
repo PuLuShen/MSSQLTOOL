@@ -1,5 +1,7 @@
 ﻿using Microsoft.VisualStudio;
 using Microsoft.VisualStudio.TextManager.Interop;
+using Microsoft.VisualStudio.Text.Editor;
+using MSSQLTool.Editor.Vs2022;
 using System;
 using System.Collections.Generic;
 using System.Drawing;
@@ -29,6 +31,8 @@ namespace MSSQLTool.Completion
         [DllImport("user32.dll")] private static extern IntPtr GetAncestor(IntPtr window, uint flags);
         [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr window, out uint processId);
         [DllImport("kernel32.dll")] private static extern uint GetCurrentProcessId();
+        [DllImport("dwmapi.dll")] private static extern int DwmSetWindowAttribute(
+            IntPtr hwnd, int attribute, ref uint value, int size);
 
         private const uint SwpNoSize = 0x0001;
         private const uint SwpNoZorder = 0x0004;
@@ -55,7 +59,6 @@ namespace MSSQLTool.Completion
         private int anchorFirstVisible = 0;
         private readonly SplitContainer contentSplit;
         private readonly ListBox list;
-        private readonly ComboBox category;
         private readonly TextBox details;
         private readonly RichTextBox parameterInfo;
         private readonly Label footer;
@@ -65,11 +68,9 @@ namespace MSSQLTool.Completion
         private const TextFormatFlags ItemTextFlags = TextFormatFlags.Left | TextFormatFlags.VerticalCenter
             | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix;
         private IReadOnlyList<CompletionItem> items;
-        private List<CompletionItem> allItems = new List<CompletionItem>();
         private IVsTextView lastTextView;
-        private MetadataSnapshot lastMetadata;
         private CompletionContext lastContext;
-        private bool updatingCategory;
+        private bool lastShowUsedEmptyMetadata;
         private bool updatingSplitter;
         // True only after the user moved the highlight with the arrow keys or the mouse.  A
         // refresh triggered by typing must not keep an older row selected: the first row is the
@@ -95,6 +96,10 @@ namespace MSSQLTool.Completion
         private int iconSize;
         private Color selectionBackColor = SystemColors.Highlight;
         private Color selectionForeColor = SystemColors.HighlightText;
+        private Color triggerColor;
+        private Color selectedTriggerColor;
+        private Color iconTextColor;
+        private Color? focusColor;
 
         // Theme colors and GDI brushes are resolved once and reused across
         // popup updates; re-resolving WPF theme brushes on every keystroke
@@ -114,13 +119,6 @@ namespace MSSQLTool.Completion
                 Font = new Font("Segoe UI", 9F),
                 DrawMode = DrawMode.OwnerDrawFixed
             };
-            category = new ComboBox
-            {
-                Dock = DockStyle.Top,
-                DropDownStyle = ComboBoxStyle.DropDownList,
-                Height = 27,
-                Font = new Font("Segoe UI", 9F)
-            };
             details = new TextBox
             {
                 Dock = DockStyle.Fill,
@@ -128,7 +126,7 @@ namespace MSSQLTool.Completion
                 ReadOnly = true,
                 ScrollBars = ScrollBars.Both,
                 WordWrap = false,
-                BorderStyle = BorderStyle.FixedSingle,
+                BorderStyle = BorderStyle.None,
                 Font = new Font("Consolas", 9F)
             };
             parameterInfo = new RichTextBox
@@ -140,11 +138,17 @@ namespace MSSQLTool.Completion
                 // Parameters wrap instead of scrolling sideways: a procedure with a dozen arguments
                 // cannot be read on a single line, and the horizontal scrollbar hid most of it.
                 WordWrap = true,
-                BorderStyle = BorderStyle.FixedSingle,
+                BorderStyle = BorderStyle.None,
                 ScrollBars = RichTextBoxScrollBars.Vertical,
                 Font = new Font("Consolas", 9F),
                 Visible = false,
                 TabStop = false
+            };
+            parameterInfo.MouseClick += (_, __) =>
+            {
+                if (parameterSignatures.Length < 2) return;
+                parameterSignatureIndex = (parameterSignatureIndex + 1) % parameterSignatures.Length;
+                ShowParameterSignature();
             };
             contentSplit = new SplitContainer
             {
@@ -173,27 +177,21 @@ namespace MSSQLTool.Completion
                 StartPosition = FormStartPosition.Manual,
                 TopMost = false,
                 AutoScaleMode = AutoScaleMode.Dpi,
-                MinimumSize = PreferredMinimumSize,
                 Size = SettingsManager.GetCompletionWindowSize()
             };
             window.AccessibleName = LocalizationManager.T("SQL completion");
+            window.Padding = new Padding(1);
             preferredWindowSize = window.Size;
             UpdateScaledMetrics();
             contentSplit.Panel1.Controls.Add(list);
             contentSplit.Panel2.Controls.Add(details);
             window.Controls.Add(contentSplit);
             window.Controls.Add(parameterInfo);
-            window.Controls.Add(category);
             window.Controls.Add(footer);
             list.DoubleClick += (_, __) => CommitRequested?.Invoke();
             list.MouseDown += (_, __) => userMovedSelection = true;
             list.DrawItem += DrawCompletionItem;
             list.SelectedIndexChanged += (_, __) => UpdateDetails();
-            category.SelectedIndexChanged += (_, __) =>
-            {
-                if (!updatingCategory && lastTextView != null)
-                    Show(lastTextView, allItems, lastMetadata, lastContext);
-            };
             window.ResizeEnd += (_, __) =>
             {
                 // Only a user resize counts as the new preference; placement-driven resizing does
@@ -211,13 +209,13 @@ namespace MSSQLTool.Completion
             window.DpiChanged += (_, __) => UpdateScaledMetrics();
             window.FormClosing += Window_FormClosing;
             window.SizeMoveFinished += OnPopupSizeMoveFinished;
-            category.DropDownClosed += (_, __) => PostFocusRestore();
             // WinForms hands the Win32 keyboard focus to the clicked control even though the popup
             // is non-activating (verified: the ListBox handle becomes the focus window).  That is
             // what made the SQL editor lose focus on every click, and it is why the shell and the
             // 200 ms poll answered with a dismissal.  The filter keeps the editor focused.
             pointerFilter = new PopupPointerFilter(this);
             Application.AddMessageFilter(pointerFilter);
+            ColorSettingsRuntime.Changed += OnColorSettingsChanged;
         }
 
         private void OnPopupSizeMoveFinished()
@@ -246,11 +244,7 @@ namespace MSSQLTool.Completion
                         focusBeforePopupClick = current;
                 }
                 CompletionTrace.Write("pointer target=" + CompletionTrace.Describe(target) + " " + CompletionTrace.State(window.Handle)
-                    + " restoreFrom=" + CompletionTrace.Describe(focusBeforePopupClick) + " droppedDown=" + category.DroppedDown);
-                // The category drop-down is a separate window that needs its own focus while it is
-                // open; taking the keyboard back would close it on the first click.
-                if (category.DroppedDown) return;
-                if (target == category.Handle || (category.IsHandleCreated && IsChild(category.Handle, target))) return;
+                    + " restoreFrom=" + CompletionTrace.Describe(focusBeforePopupClick));
                 PostFocusRestore();
             }
             catch (Exception ex)
@@ -283,6 +277,7 @@ namespace MSSQLTool.Completion
             focusRestorePending = false;
             IntPtr previous = focusBeforePopupClick;
             focusBeforePopupClick = IntPtr.Zero;
+            TraceFocus("pointer.restore.before", previous);
             try
             {
                 IVsTextView target = lastTextView;
@@ -309,6 +304,7 @@ namespace MSSQLTool.Completion
             {
                 MSSQLToolPackage._logger?.Debug(ex, "The editor focus could not be restored after a click in the completion popup.");
             }
+            finally { TraceFocus("pointer.restore.after", previous); }
         }
 
         private static bool PopupHasFocus(IntPtr popup)
@@ -324,10 +320,40 @@ namespace MSSQLTool.Completion
             themeResolved = false;
         }
 
+        /// <summary>
+        /// A presenter lives for the lifetime of its editor, so saving the Colors page must repaint
+        /// the existing popup instead of waiting for another completion session to recreate it.
+        /// </summary>
+        private void OnColorSettingsChanged(object sender, EventArgs e)
+        {
+            try
+            {
+                if (window.IsDisposed) return;
+                Action repaint = () =>
+                {
+                    if (window.IsDisposed) return;
+                    foreach (SolidBrush brush in kindBrushCache.Values) brush.Dispose();
+                    kindBrushCache.Clear();
+                    ApplySsmsTheme();
+                    ApplyParameterColors();
+                    list.Invalidate();
+                };
+
+                if (window.IsHandleCreated && window.InvokeRequired) window.BeginInvoke(repaint);
+                else repaint();
+            }
+            catch (Exception ex)
+            {
+                FeatureDiagnostics.Report("SQL Completion", "The completion colours could not be refreshed", ex);
+            }
+        }
+
         public event Action CommitRequested;
         public event Action DismissRequested;
         public bool IsVisible => window.Visible;
         public CompletionItem SelectedItem => list.SelectedIndex >= 0 && items != null && list.SelectedIndex < items.Count ? items[list.SelectedIndex] : null;
+        internal bool IsShowingContext(CompletionContext context) => ReferenceEquals(lastContext, context);
+        internal CompletionItem FirstItem => items != null && items.Count > 0 ? items[0] : null;
         public List<CompletionItem> SelectedItems
         {
             get
@@ -342,11 +368,18 @@ namespace MSSQLTool.Completion
 
         public void Show(IVsTextView textView, IReadOnlyList<CompletionItem> newItems, MetadataSnapshot metadata, CompletionContext context)
         {
+            IntPtr editorFocus = IntPtr.Zero;
+            IWpfTextView editor = null;
             // The popup is refreshed from the editor's key handling; a failure here must never take
             // the editor (or the whole SSMS window) down with it.
             try
             {
-                ShowCore(textView, newItems, metadata, context);
+                editorFocus = CaptureEditorFocus(textView, out editor);
+                TraceFocus("refresh.before", editorFocus, editor);
+                using (CompletionTrace.FocusEnabled
+                    ? new CompletionTrace.PopupFocusCapture(() => window.IsHandleCreated ? window.Handle : IntPtr.Zero)
+                    : null)
+                    ShowCore(textView, newItems, metadata, context);
             }
             catch (Exception ex)
             {
@@ -355,12 +388,56 @@ namespace MSSQLTool.Completion
             }
             finally
             {
+                TraceFocus("refresh.after-layout", editorFocus, editor);
+                PreserveEditorFocus(textView, editor, editorFocus);
+                TraceFocus("refresh.after-restore", editorFocus, editor);
+            }
+        }
+
+        private void TraceFocus(string stage, IntPtr previous = default, IWpfTextView editor = null)
+        {
+            if (!CompletionTrace.FocusEnabled) return;
+            if (editor == null && lastTextView != null) SqlEditorServices.TryGetTextView(lastTextView, out editor);
+            CompletionTrace.Focus(stage, editor, window.IsHandleCreated ? window.Handle : IntPtr.Zero, previous);
+        }
+
+        private static IntPtr CaptureEditorFocus(IVsTextView textView, out IWpfTextView editor)
+        {
+            if (SqlEditorServices.TryGetTextView(textView, out editor))
+                return editor.HasAggregateFocus ? GetFocus() : IntPtr.Zero;
+
+            IntPtr focus = GetFocus();
+            IntPtr handle = textView.GetWindowHandle();
+            return handle != IntPtr.Zero && (focus == handle || IsChild(handle, focus)) ? focus : IntPtr.Zero;
+        }
+
+        private void PreserveEditorFocus(IVsTextView textView, IWpfTextView editor, IntPtr previous)
+        {
+            if (previous == IntPtr.Zero) return;
+            try
+            {
+                IntPtr current = GetFocus();
+                bool popupFocused = window.IsHandleCreated && PopupHasFocus(window.Handle);
+                bool editorLostFocus = editor != null && !editor.IsClosed && !editor.HasAggregateFocus;
+                if (!popupFocused && !(editorLostFocus && (current == IntPtr.Zero || current == previous))) return;
+                if (!popupFocused && !IsOwnerForeground(ResolveOwnerWindow(textView.GetWindowHandle()))) return;
+
+                // A signature-only frame can leave the editor without logical WPF focus even
+                // when its Win32 host still reports the same focus HWND.
+                if (current != previous && IsWindow(previous)) SetFocus(previous);
+                if (GetFocus() != previous || (editorLostFocus && !editor.HasAggregateFocus))
+                    textView.SendExplicitFocus();
+            }
+            catch (Exception ex)
+            {
+                CompletionTrace.Failure("preserving editor focus after popup layout failed", ex);
             }
         }
 
         private void ShowCore(IVsTextView textView, IReadOnlyList<CompletionItem> newItems, MetadataSnapshot metadata, CompletionContext context)
         {
-            if (!themeResolved) ApplySsmsTheme();
+            bool themeChanged = !themeResolved;
+            if (themeChanged) ApplySsmsTheme();
 
             // The list is refreshed on every keystroke.  Keeping the row the user moved to is part
             // of the editing feel: only a brand-new popup starts at the first row.
@@ -374,22 +451,24 @@ namespace MSSQLTool.Completion
             // one earlier arrow press made every later preview get force-cleared as "navigated",
             // and the highlight stayed on a row the new prefix no longer matched.
             bool prefixChanged = !string.Equals(lastFilterPrefix, context?.Prefix ?? string.Empty, StringComparison.Ordinal);
+            bool keepPreviewSelection = sessionContinues && !prefixChanged && ReferenceEquals(lastContext, context)
+                && lastShowUsedEmptyMetadata && metadata != null && !ReferenceEquals(metadata, MetadataSnapshot.Empty);
             lastFilterPrefix = context?.Prefix ?? string.Empty;
+            lastShowUsedEmptyMetadata = ReferenceEquals(metadata, MetadataSnapshot.Empty);
 
             lastTextView = textView;
-            lastMetadata = metadata;
             lastContext = context;
-            allItems = newItems?.ToList() ?? new List<CompletionItem>();
-
-            UpdateCategories();
-            newItems = FilterCategory(allItems);
             var completionSettings = SettingsManager.GetSqlCompletionSettings();
-            list.SelectionMode = completionSettings.enableColumnPicker && string.Equals(category.SelectedItem as string, "Columns", StringComparison.Ordinal)
+            list.SelectionMode = completionSettings.enableColumnPicker && context?.IsExplicitRequest == true
+                && newItems.All(item => item.Kind == CompletionItemKind.Column)
                 ? SelectionMode.MultiExtended : SelectionMode.One;
             bool showDetails = completionSettings.showObjectDetails;
             if (contentSplit.Panel2Collapsed == showDetails)
                 contentSplit.Panel2Collapsed = !showDetails;
-            UpdateParameterInfo(metadata, context);
+            UpdateParameterInfo(metadata, context, themeChanged);
+            if (CompletionTrace.FocusEnabled) TraceFocus("candidates.visibility.before requested=" + (newItems.Count > 0));
+            contentSplit.Visible = newItems.Count > 0;
+            TraceFocus("candidates.visibility.after");
             list.BeginUpdate();
             try
             {
@@ -412,13 +491,18 @@ namespace MSSQLTool.Completion
                 list.Invalidate();
             }
             finally { list.EndUpdate(); }
-            if (items.Count == 0 && !parameterInfo.Visible) { Hide(); return; }
+            TraceFocus("candidates.rows.after");
+            if (items.Count == 0 && string.IsNullOrWhiteSpace(parameterInfo.Text)) { Hide(); return; }
+            footer.Visible = items.Count > 0;
+            TraceFocus("footer.visibility.after");
 
             // A popup that was already open keeps the selected row when it survives the filter;
             // a new popup starts at the first row.  Without an explicit arrow/mouse move the
             // refresh always returns to the first row, which is the best match for the new input.
             if (!KeepsManualSelection(sessionContinues, prefixChanged)) userMovedSelection = false;
-            list.SelectedIndex = ChooseSelectionIndex(sessionContinues, userMovedSelection, items, previousKey, previousIndex);
+            list.SelectedIndex = ChooseSelectionIndex(sessionContinues, userMovedSelection || keepPreviewSelection,
+                items, previousKey, keepPreviewSelection && !userMovedSelection ? 0 : previousIndex);
+            TraceFocus("candidates.selection.after");
             UpdateDetails();
             int maximumItems = SettingsManager.GetSqlCompletionSettings().maximumItems;
             footer.Text = newItems.Count >= maximumItems
@@ -431,6 +515,7 @@ namespace MSSQLTool.Completion
             SqlEditorDiagnostic diagnostic = context?.Diagnostics?.Find(d => d.Code != "SQL_PARSE");
             if (diagnostic != null) footer.Text += " | Warning: " + diagnostic.Message;
 
+            TraceFocus("layout.before");
             PositionAndShow(textView);
             CompletionTrace.Write("show kind=" + (context?.Kind.ToString() ?? "null")
                 + " qualifier='" + (context?.Qualifier ?? string.Empty) + "' prefix='" + (context?.Prefix ?? string.Empty) + "'"
@@ -444,20 +529,19 @@ namespace MSSQLTool.Completion
                 // thousands of rows while the popup shows a few dozen.
                 CompletionTrace.Detail("popup visible=" + window.Visible
                     + " bounds=" + window.Location.X + "," + window.Location.Y + " " + window.Width + "x" + window.Height
-                    + " shown=" + items.Count + " candidates=" + allItems.Count
+                    + " shown=" + items.Count
                     + " selected=" + list.SelectedIndex
-                    + " category=" + CompletionTrace.Quote(category.SelectedItem as string ?? string.Empty)
                     + " details=" + !contentSplit.Panel2Collapsed
                     + " parameterInfo=" + parameterInfo.Visible);
                 CompletionTrace.Detail("popup rows " + CompletionTrace.DescribeItems(items, 50));
                 if (parameterInfo.Visible)
                     CompletionTrace.Detail("popup parameters=" + CompletionTrace.Quote(
-                        CompletionTrace.Snippet(parameterInfo.Text, 300)));
+                        CompletionTrace.Snippet(LogRedaction.RedactSql(parameterInfo.Text), 300)));
                 if (!contentSplit.Panel2Collapsed)
                     CompletionTrace.Detail("popup details=" + CompletionTrace.Quote(
-                        CompletionTrace.Snippet(details.Text, 400)));
+                        CompletionTrace.Snippet(LogRedaction.RedactSql(details.Text), 400)));
                 CompletionTrace.Detail("popup footer=" + CompletionTrace.Quote(
-                    CompletionTrace.Snippet(footer.Text, 300)));
+                    CompletionTrace.Snippet(LogRedaction.RedactSql(footer.Text), 300)));
             }
             // The strip wraps against the popup width, so its height is only final once the
             // window has the size it is shown with.  Re-measuring every keystroke forces a full
@@ -479,11 +563,11 @@ namespace MSSQLTool.Completion
         /// </summary>
         public void ShowLoading(IVsTextView textView)
         {
+            contentSplit.Visible = true;
+            footer.Visible = true;
             if (!themeResolved) ApplySsmsTheme();
             lastTextView = textView;
-            lastMetadata = MetadataSnapshot.Empty;
             lastContext = null;
-            allItems = new List<CompletionItem>();
             items = new List<CompletionItem>();
             list.BeginUpdate();
             try { list.Items.Clear(); }
@@ -539,27 +623,16 @@ namespace MSSQLTool.Completion
             // never end up covering the line being edited.
             CompletionPopupLayout layout = CompletionPopupPlacement.Resolve(
                 area,
-                preferredWindowSize,
-                PreferredMinimumSize,
+                items.Count == 0 && !string.IsNullOrWhiteSpace(parameterInfo.Text)
+                    ? new Size(preferredWindowSize.Width, parameterInfo.Height + 4) : preferredWindowSize,
+                items.Count == 0 && !string.IsNullOrWhiteSpace(parameterInfo.Text)
+                    ? new Size(PreferredMinimumSize.Width, parameterInfo.Height + 4) : PreferredMinimumSize,
                 caretTop,
                 lineHeight);
 
-            bool sizeChanged = window.Width != layout.Size.Width || window.Height != layout.Size.Height;
-            if (sizeChanged)
-            {
-                // MinimumSize must be applied before the new size or WinForms clamps it.
-                // All four assignments force a layout pass, so they only run when the size
-                // actually changes; a keystroke inside the same popup block skips them.
-                window.MinimumSize = layout.MinimumSize;
-                window.Width = layout.Size.Width;
-                window.Height = layout.Size.Height;
-            }
-            // Kept outside the guard: the details pane also changes width when the
-            // category or the selected row changes, not only with the window size.
-            ApplyDetailsWidth();
-
+            bool sizeChanged = window.Size != layout.Size;
             bool locationChanged = window.Location != layout.Location;
-            if (locationChanged) window.Location = layout.Location;
+            window.MinimumTrackSize = layout.MinimumSize;
 
             IntPtr owner = ResolveOwnerWindow(handle);
             bool ownerChanged = owner != ownerHandle;
@@ -573,7 +646,13 @@ namespace MSSQLTool.Completion
                 wasVisible = false;
             }
             if (!wasVisible)
+            {
+                // Size the hidden window first so its previous bounds never flash on screen.
+                SetPopupBounds(layout, SwpNoActivate | SwpNoZorder);
+                TraceFocus("window.show.before");
                 window.Show(new NativeWindowOwner(owner));
+                TraceFocus("window.show.after");
+            }
             ownerHandle = owner;
 
             // The editor HWND is a hidden HwndlessEditorFakeHwndWrapper.  A popup owned by that
@@ -583,12 +662,21 @@ namespace MSSQLTool.Completion
             bool ownerForeground = IsOwnerForeground(owner);
             if (!wasVisible || ownerChanged || locationChanged || sizeChanged || ownerForeground)
             {
-                uint flags = SwpNoSize | SwpNoActivate | SwpShowWindow;
+                uint flags = SwpNoActivate | SwpShowWindow;
                 if (!ownerForeground) flags |= SwpNoZorder;
-                SetWindowPos(window.Handle, IntPtr.Zero, layout.Location.X, layout.Location.Y, 0, 0, flags);
+                if (window.Size == layout.Size) flags |= SwpNoSize;
+                TraceFocus("window.position.before");
+                SetPopupBounds(layout, flags);
+                TraceFocus("window.position.after");
             }
+            ApplyDetailsWidth();
+            TraceFocus("window.splitter.after");
             CaptureAnchor(textView);
         }
+
+        private void SetPopupBounds(CompletionPopupLayout layout, uint flags)
+            => SetWindowPos(window.Handle, IntPtr.Zero, layout.Location.X, layout.Location.Y,
+                layout.Size.Width, layout.Size.Height, flags);
 
         /// <summary>
         /// The visible SSMS frame, not the editor's hidden fake HWND, owns the popup.  Owning the
@@ -697,7 +785,7 @@ namespace MSSQLTool.Completion
                 {
                     // A resize/move gesture keeps the popup busy even while the pointer is dragged
                     // outside its bounds; the drop-down is a window of its own that owns the pointer.
-                    return window.IsInSizeMove || category.DroppedDown
+                    return window.IsInSizeMove
                         || window.Capture || contentSplit.Capture || list.Capture;
                 }
                 catch (Exception)
@@ -779,12 +867,7 @@ namespace MSSQLTool.Completion
         public bool HandleNavigation(uint commandId)
         {
             if (!IsVisible) return false;
-            bool control = (Control.ModifierKeys & Keys.Control) == Keys.Control;
-            if (control && (commandId == (uint)VSConstants.VSStd2KCmdID.LEFT || commandId == (uint)VSConstants.VSStd2KCmdID.RIGHT))
-            {
-                CycleCategory(commandId == (uint)VSConstants.VSStd2KCmdID.RIGHT ? 1 : -1);
-                return true;
-            }
+            if (items.Count == 0 && commandId != (uint)VSConstants.VSStd2KCmdID.CANCEL) return false;
             if (commandId == (uint)VSConstants.VSStd2KCmdID.UP) { userMovedSelection = true; list.SelectedIndex = Math.Max(0, list.SelectedIndex - 1); return true; }
             if (commandId == (uint)VSConstants.VSStd2KCmdID.DOWN) { userMovedSelection = true; list.SelectedIndex = Math.Min(items.Count - 1, list.SelectedIndex + 1); return true; }
             if (commandId == (uint)VSConstants.VSStd2KCmdID.PAGEUP) { MoveSelection(-VisibleItemCount); return true; }
@@ -792,9 +875,36 @@ namespace MSSQLTool.Completion
             // HOME/END and BOL/EOL stay with the editor: hijacking them for list
             // navigation breaks line-navigation muscle memory while the popup is
             // open. The caret-moved watcher closes the popup after the jump.
-            if (commandId == (uint)VSConstants.VSStd2KCmdID.CANCEL) { Hide(); return true; }
+            if (commandId == (uint)VSConstants.VSStd2KCmdID.CANCEL)
+            {
+                LogEscapeDismissal();
+                DismissRequested?.Invoke();
+                return true;
+            }
             return false;
         }
+
+        /// <summary>
+        /// ESC is the one dismissal the user asks for explicitly, so it is recorded together with
+        /// what the popup was showing: the number of candidates, the selected row and the typed
+        /// prefix.  <see cref="Hide"/> only writes to the test-mode trace, which is off by default.
+        /// </summary>
+        private void LogEscapeDismissal()
+        {
+            try
+            {
+                MSSQLToolPackage._logger?.Info(DescribeEscapeDismissal(items.Count, SelectedItem?.DisplayText, lastFilterPrefix));
+            }
+            catch (Exception)
+            {
+                // Logging must never break the key.
+            }
+        }
+
+        internal static string DescribeEscapeDismissal(int itemCount, string selectedText, string prefix)
+            => "completion dismissed: escape items=" + itemCount
+                + " selected='" + (selectedText ?? string.Empty) + "'"
+                + " prefix='" + (prefix ?? string.Empty) + "'";
 
         private int VisibleItemCount => Math.Max(1, list.ClientSize.Height / Math.Max(1, list.ItemHeight));
 
@@ -860,79 +970,17 @@ namespace MSSQLTool.Completion
             return InitialSelectionIndex(current.Count);
         }
 
-        private void UpdateCategories()
-        {
-            string selected = category.SelectedItem as string ?? "All";
-            var available = new List<string> { "All" };
-            AddCategory(available, "Columns", CompletionItemKind.Column);
-            // One pass over the candidates instead of three full scans: this runs on every keystroke.
-            bool hasObjects = false, hasRoutines = false, hasContainers = false;
-            for (int i = 0; i < allItems.Count; i++)
-            {
-                switch (allItems[i].Kind)
-                {
-                    case CompletionItemKind.Table:
-                    case CompletionItemKind.View:
-                    case CompletionItemKind.Synonym: hasObjects = true; break;
-                    case CompletionItemKind.Procedure:
-                    case CompletionItemKind.Function: hasRoutines = true; break;
-                    case CompletionItemKind.Server:
-                    case CompletionItemKind.Database:
-                    case CompletionItemKind.Schema: hasContainers = true; break;
-                }
-            }
-            if (hasObjects) available.Add("Objects");
-            if (hasRoutines) available.Add("Routines");
-            if (hasContainers) available.Add("Containers");
-            AddCategory(available, "Joins", CompletionItemKind.Join);
-            AddCategory(available, "Snippets", CompletionItemKind.Snippet);
-            AddCategory(available, "Keywords", CompletionItemKind.Keyword);
-            // Rebuilding the combo box on every frame disturbs keyboard focus and
-            // costs layout; only touch it when the category set really changes.
-            bool unchanged = category.Items.Count == available.Count;
-            if (unchanged)
-                for (int i = 0; i < available.Count; i++)
-                    if (!string.Equals(category.Items[i] as string, available[i], StringComparison.Ordinal)) { unchanged = false; break; }
-            if (unchanged) return;
-            updatingCategory = true;
-            try
-            {
-                category.Items.Clear();
-                category.Items.AddRange(available.Cast<object>().ToArray());
-                category.SelectedItem = available.Contains(selected) ? selected : "All";
-            }
-            finally { updatingCategory = false; }
-        }
-
-        private void AddCategory(List<string> available, string name, CompletionItemKind kind)
-        {
-            if (allItems.Any(i => i.Kind == kind)) available.Add(name);
-        }
-
-        private IReadOnlyList<CompletionItem> FilterCategory(IReadOnlyList<CompletionItem> source)
-        {
-            string selected = category.SelectedItem as string ?? "All";
-            if (selected == "All") return source;
-            return source.Where(i => selected == "Columns" ? i.Kind == CompletionItemKind.Column
-                : selected == "Objects" ? i.Kind == CompletionItemKind.Table || i.Kind == CompletionItemKind.View || i.Kind == CompletionItemKind.Synonym
-                : selected == "Routines" ? i.Kind == CompletionItemKind.Procedure || i.Kind == CompletionItemKind.Function
-                : selected == "Containers" ? i.Kind == CompletionItemKind.Server || i.Kind == CompletionItemKind.Database || i.Kind == CompletionItemKind.Schema
-                : selected == "Joins" ? i.Kind == CompletionItemKind.Join
-                : selected == "Snippets" ? i.Kind == CompletionItemKind.Snippet
-                : selected == "Keywords" && i.Kind == CompletionItemKind.Keyword).ToList();
-        }
-
-        private void CycleCategory(int direction)
-        {
-            if (category.Items.Count <= 1) return;
-            int index = category.SelectedIndex < 0 ? 0 : category.SelectedIndex;
-            category.SelectedIndex = (index + direction + category.Items.Count) % category.Items.Count;
-        }
 
         private void UpdateDetails()
         {
             CompletionItem item = SelectedItem;
             details.Text = item == null ? string.Empty : (!string.IsNullOrWhiteSpace(item.DetailText) ? item.DetailText : item.Description ?? string.Empty);
+            if (item != null && !string.IsNullOrWhiteSpace(item.SourceLabel))
+            {
+                string source = LocalizationManager.T(item.SourceLabel);
+                if (!string.IsNullOrWhiteSpace(item.SourceOwner)) source += " · " + item.SourceOwner;
+                details.Text = source + Environment.NewLine + details.Text;
+            }
         }
 
         private void ApplyDetailsWidth()
@@ -997,7 +1045,30 @@ namespace MSSQLTool.Completion
             int textLeft = iconLeft + iconSize + 6;
             var textBounds = new Rectangle(textLeft, bounds.Top, Math.Max(0, bounds.Right - textLeft - 7), bounds.Height);
             DrawItemText(e.Graphics, item.DisplayText ?? string.Empty, textBounds, primary, selected);
-            e.DrawFocusRectangle();
+            if (item.Kind == CompletionItemKind.Table && item.ObjectSource?.HasTrigger == true)
+                DrawTriggerIcon(e.Graphics, item.DisplayText ?? string.Empty, textBounds, selected);
+            if (focusColor.HasValue && (e.State & DrawItemState.Focus) != 0 && bounds.Width > 1 && bounds.Height > 1)
+            {
+                using (var pen = new Pen(focusColor.Value) { DashStyle = DashStyle.Dot })
+                    e.Graphics.DrawRectangle(pen, bounds.X, bounds.Y, bounds.Width - 1, bounds.Height - 1);
+            }
+            else e.DrawFocusRectangle();
+        }
+
+        private void DrawTriggerIcon(Graphics graphics, string text, Rectangle textBounds, bool selected)
+        {
+            Size textSize = TextRenderer.MeasureText(graphics, text, list.Font,
+                new Size(int.MaxValue, textBounds.Height), TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine);
+            int left = textBounds.Left + textSize.Width + 5;
+            if (left + 9 > textBounds.Right) return;
+
+            int top = textBounds.Top + Math.Max(1, (textBounds.Height - 15) / 2);
+            Point[] bolt =
+            {
+                new Point(left + 5, top), new Point(left, top + 8), new Point(left + 4, top + 8),
+                new Point(left + 2, top + 15), new Point(left + 9, top + 6), new Point(left + 5, top + 6)
+            };
+            graphics.FillPolygon(GetKindBrush(selected ? selectedTriggerColor : triggerColor), bolt);
         }
 
         private void DrawItemText(Graphics graphics, string text, Rectangle bounds, Color color, bool selected)
@@ -1049,8 +1120,15 @@ namespace MSSQLTool.Completion
 
         private Color GetMatchColor(bool selected, Color primary)
         {
-            // Selected rows already use a light foreground; bolding alone marks the match without
-            // hurting contrast.  Unselected rows get an accent on the matched run.
+            // A user-picked accent applies to the selected row too.  Previously the selected row
+            // always returned its ordinary foreground, which made the setting appear broken when
+            // the popup contained one match (or while inspecting its initially selected result).
+            if (ColorSettingsRuntime.TryGetCustomColor(ColorSettingsCatalog.CompletionMatchAccentId,
+                    out System.Windows.Media.Color accent))
+            {
+                return Color.FromArgb(accent.A, accent.R, accent.G, accent.B);
+            }
+
             return selected ? primary : Color.FromArgb(0x0A, 0x5C, 0xB0);
         }
 
@@ -1062,7 +1140,7 @@ namespace MSSQLTool.Completion
             try
             {
                 graphics.FillEllipse(GetKindBrush(background), bounds);
-                TextRenderer.DrawText(graphics, KindGlyph(kind), iconFont, bounds, Color.White,
+                TextRenderer.DrawText(graphics, KindGlyph(kind), iconFont, bounds, iconTextColor,
                     TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix);
             }
             finally { graphics.SmoothingMode = oldMode; }
@@ -1070,22 +1148,33 @@ namespace MSSQLTool.Completion
 
         private static Color KindColor(CompletionItemKind kind)
         {
+            // Every icon colour goes through the Colors settings page; switching an entry off
+            // falls back to the built-in palette value below.
             switch (kind)
             {
-                case CompletionItemKind.Table: return Color.FromArgb(40, 126, 166);
-                case CompletionItemKind.View: return Color.FromArgb(37, 145, 115);
-                case CompletionItemKind.Procedure: return Color.FromArgb(112, 85, 170);
-                case CompletionItemKind.Function: return Color.FromArgb(190, 108, 35);
-                case CompletionItemKind.Column: return Color.FromArgb(60, 130, 65);
-                case CompletionItemKind.Database: return Color.FromArgb(38, 110, 190);
-                case CompletionItemKind.Server: return Color.FromArgb(76, 99, 120);
-                case CompletionItemKind.Schema: return Color.FromArgb(75, 125, 145);
-                case CompletionItemKind.Parameter: return Color.FromArgb(165, 82, 118);
-                case CompletionItemKind.Snippet: return Color.FromArgb(180, 137, 20);
-                case CompletionItemKind.Keyword: return Color.FromArgb(85, 85, 85);
-                case CompletionItemKind.Join: return Color.FromArgb(0, 130, 145);
-                default: return Color.FromArgb(105, 105, 105);
+                case CompletionItemKind.Table: return Configured(ColorSettingsCatalog.CompletionTableId, Color.FromArgb(40, 126, 166));
+                case CompletionItemKind.View: return Configured(ColorSettingsCatalog.CompletionViewId, Color.FromArgb(37, 145, 115));
+                case CompletionItemKind.Procedure: return Configured(ColorSettingsCatalog.CompletionProcedureId, Color.FromArgb(112, 85, 170));
+                case CompletionItemKind.Function: return Configured(ColorSettingsCatalog.CompletionFunctionId, Color.FromArgb(190, 108, 35));
+                case CompletionItemKind.Column: return Configured(ColorSettingsCatalog.CompletionColumnId, Color.FromArgb(60, 130, 65));
+                case CompletionItemKind.Database: return Configured(ColorSettingsCatalog.CompletionDatabaseId, Color.FromArgb(38, 110, 190));
+                case CompletionItemKind.Server: return Configured(ColorSettingsCatalog.CompletionServerId, Color.FromArgb(76, 99, 120));
+                case CompletionItemKind.Schema: return Configured(ColorSettingsCatalog.CompletionSchemaId, Color.FromArgb(75, 125, 145));
+                case CompletionItemKind.Parameter: return Configured(ColorSettingsCatalog.CompletionParameterId, Color.FromArgb(165, 82, 118));
+                case CompletionItemKind.Snippet: return Configured(ColorSettingsCatalog.CompletionSnippetId, Color.FromArgb(180, 137, 20));
+                case CompletionItemKind.Keyword: return Configured(ColorSettingsCatalog.CompletionKeywordId, Color.FromArgb(85, 85, 85));
+                case CompletionItemKind.Join: return Configured(ColorSettingsCatalog.CompletionJoinId, Color.FromArgb(0, 130, 145));
+                default: return Configured(ColorSettingsCatalog.CompletionOtherId, Color.FromArgb(105, 105, 105));
             }
+        }
+
+        /// <summary>The colour configured for an entry, or the built-in one when it is off.</summary>
+        private static Color Configured(string id, Color fallback)
+        {
+            if (ColorSettingsRuntime.TryGetCustomColor(id, out System.Windows.Media.Color color))
+                return Color.FromArgb(color.A, color.R, color.G, color.B);
+
+            return fallback;
         }
 
         private static string KindGlyph(CompletionItemKind kind)
@@ -1131,22 +1220,37 @@ namespace MSSQLTool.Completion
             System.Windows.Media.Brush foreground = VsThemeBrushResolver.ResolveBrush(null, EnvironmentColors.ToolWindowTextBrushKey);
             System.Windows.Media.Brush selected = VsThemeBrushResolver.ResolveEnvironmentBrushByName(null, "SystemHighlightBrushKey");
             System.Windows.Media.Brush selectedText = VsThemeBrushResolver.ResolveEnvironmentBrushByName(null, "SystemHighlightTextBrushKey");
-            Color back = ToDrawingColor(background, SystemColors.Window);
-            Color fore = ToDrawingColor(foreground, SystemColors.WindowText);
-            selectionBackColor = ToDrawingColor(selected, SystemColors.Highlight);
-            selectionForeColor = ToDrawingColor(selectedText, SystemColors.HighlightText);
-            window.BackColor = back;
+            Color themeBack = ToDrawingColor(background, SystemColors.Window);
+            Color back = Configured(ColorSettingsCatalog.CompletionBackgroundId, themeBack);
+            Color fore = Configured(ColorSettingsCatalog.CompletionForegroundId, ToDrawingColor(foreground, SystemColors.WindowText));
+            selectionBackColor = Configured(ColorSettingsCatalog.CompletionSelectionBackgroundId, ToDrawingColor(selected, SystemColors.Highlight));
+            selectionForeColor = Configured(ColorSettingsCatalog.CompletionSelectionTextId, ToDrawingColor(selectedText, SystemColors.HighlightText));
+            triggerColor = Configured(ColorSettingsCatalog.CompletionTriggerId, Color.FromArgb(235, 169, 28));
+            selectedTriggerColor = Configured(ColorSettingsCatalog.CompletionSelectedTriggerId, Color.FromArgb(255, 218, 92));
+            iconTextColor = Configured(ColorSettingsCatalog.CompletionIconTextId, Color.White);
+            focusColor = ColorSettingsRuntime.TryGetCustomColor(ColorSettingsCatalog.CompletionFocusId, out var outline)
+                ? Color.FromArgb(outline.R, outline.G, outline.B) : (Color?)null;
+            var border = VsThemeBrushResolver.ResolveEnvironmentBrushByName(null, "ToolWindowBorderBrushKey");
+            Color borderColor = ToDrawingColor(border, SystemColors.ActiveBorder);
+            uint frameColor = uint.MaxValue; // DWMWA_COLOR_DEFAULT
+            if (ColorSettingsRuntime.TryGetCustomColor(ColorSettingsCatalog.CompletionBorderId, out var customBorder))
+            {
+                borderColor = Color.FromArgb(customBorder.R, customBorder.G, customBorder.B);
+                frameColor = (uint)(borderColor.R | (borderColor.G << 8) | (borderColor.B << 16));
+            }
+            window.BackColor = borderColor;
+            window.FrameColor = frameColor;
+            window.Opacity = SettingsManager.GetColorSettings().completionOpacityPercent / 100.0;
+            contentSplit.BackColor = Configured(ColorSettingsCatalog.CompletionDividerId, back);
             window.ForeColor = fore;
             list.BackColor = back;
             list.ForeColor = fore;
-            category.BackColor = back;
-            category.ForeColor = fore;
-            details.BackColor = back;
-            details.ForeColor = fore;
-            parameterInfo.BackColor = back;
-            parameterInfo.ForeColor = fore;
-            footer.BackColor = back;
-            footer.ForeColor = fore;
+            details.BackColor = Configured(ColorSettingsCatalog.CompletionDetailsBackgroundId, back);
+            details.ForeColor = Configured(ColorSettingsCatalog.CompletionDetailsTextId, fore);
+            parameterInfo.BackColor = Configured(ColorSettingsCatalog.CompletionParametersBackgroundId, back);
+            parameterInfo.ForeColor = Configured(ColorSettingsCatalog.CompletionParametersTextId, fore);
+            footer.BackColor = Configured(ColorSettingsCatalog.CompletionFooterBackgroundId, back);
+            footer.ForeColor = Configured(ColorSettingsCatalog.CompletionFooterTextId, fore);
             themeResolved = true;
         }
 
@@ -1177,10 +1281,23 @@ namespace MSSQLTool.Completion
         {
             if (metadata == null || context == null || string.IsNullOrWhiteSpace(context.TargetObject)) return null;
             string target = DatabaseIdentifier.NormalizeSqlServer(context.TargetObject);
+            if (context.Kind == CompletionContextKind.InsertValues)
+            {
+                var column = SqlCompletionAnalyzer.InsertValueColumn(context, metadata);
+                return column == null ? null : "VALUES  " + target + Environment.NewLine
+                    + "> " + column.Name + " " + column.TypeDisplay
+                    + (string.IsNullOrWhiteSpace(column.DefaultDefinition) ? "" : "  DEFAULT " + column.DefaultDefinition);
+            }
+            if (context.Kind == CompletionContextKind.FunctionArguments && target.IndexOf('.') < 0
+                && SqlCompletionAnalyzer.HasUsageNotes(target))
+                return SqlCompletionAnalyzer.BuiltInParameterInfo(target, context.ArgumentIndex);
             var allParameters = metadata.ParametersFor(target)
                 .Where(p => NameMatches(p.ObjectName, target))
                 .OrderBy(p => p.Ordinal)
                 .ToList();
+            if (context.Kind == CompletionContextKind.ExecuteArguments
+                && context.ArgumentIndex >= allParameters.Count)
+                return null;
             var parameters = allParameters.Select((p, index) =>
                 (IsActiveParameter(p, index, context) ? "> " : "  ") + p.Name + " " + p.TypeDisplay
                 + (p.HasDefaultValue ? " = default" : string.Empty) + (p.IsOutput ? " OUTPUT" : string.Empty)).ToList();
@@ -1203,12 +1320,46 @@ namespace MSSQLTool.Completion
         internal static bool HasParameterInfo(MetadataSnapshot metadata, CompletionContext context)
             => !string.IsNullOrWhiteSpace(BuildParameterInfo(metadata, context));
 
-        private void UpdateParameterInfo(MetadataSnapshot metadata, CompletionContext context)
+        private string[] parameterSignatures = Array.Empty<string>();
+        private int parameterSignatureIndex;
+        private string parameterTarget;
+
+        private void UpdateParameterInfo(MetadataSnapshot metadata, CompletionContext context, bool themeChanged)
         {
-            string value = BuildParameterInfo(metadata, context);
+            string target = context?.Kind + "|" + context?.TargetObject;
+            if (parameterTarget != target) parameterSignatureIndex = 0;
+            parameterTarget = target;
+            parameterSignatures = context?.Kind == CompletionContextKind.FunctionArguments
+                ? SqlLanguageService.Instance.SignatureHelp(context.TargetObject, context.ArgumentIndex)
+                : Array.Empty<string>();
+            if (parameterSignatures.Length == 0) parameterSignatures = new[] { BuildParameterInfo(metadata, context) };
+            parameterSignatureIndex %= parameterSignatures.Length;
+            ShowParameterSignature(themeChanged);
+        }
+
+        private void ShowParameterSignature(bool themeChanged = false)
+        {
+            string value = parameterSignatures[parameterSignatureIndex];
+            if (parameterSignatures.Length > 1)
+                value = $"[{parameterSignatureIndex + 1}/{parameterSignatures.Length}]  " + value;
+            value = value ?? string.Empty;
+            bool textChanged = !string.Equals(parameterInfo.Text, value, StringComparison.Ordinal);
+            TraceFocus(textChanged ? "signature.update.before" : "signature.same.before");
             parameterInfo.Visible = !string.IsNullOrWhiteSpace(value);
-            parameterInfo.Text = value ?? string.Empty;
-            if (!parameterInfo.Visible) return;
+            if (textChanged) parameterInfo.Text = value;
+            if (parameterInfo.Visible)
+            {
+                if (textChanged || themeChanged) ApplyParameterColors();
+                if (textChanged) UpdateParameterInfoHeight();
+            }
+            TraceFocus("signature.update.after");
+        }
+
+        private void ApplyParameterColors()
+        {
+            if (parameterInfo.TextLength == 0) return;
+            parameterInfo.SelectAll();
+            parameterInfo.SelectionColor = parameterInfo.ForeColor;
 
             // Header: "Parameters  dbo.Proc" in bold, so the strip explains itself.
             int header = ParameterHeaderLength(parameterInfo.Text);
@@ -1230,7 +1381,6 @@ namespace MSSQLTool.Completion
             }
 
             parameterInfo.Select(0, 0);
-            UpdateParameterInfoHeight();
         }
 
         private Font GetParameterBoldFont()
@@ -1278,7 +1428,9 @@ namespace MSSQLTool.Completion
             userMovedSelection = false;
             if (!window.Visible) return;
             CompletionTrace.Write("HIDE reason=" + (reason ?? "unspecified") + " " + CompletionTrace.State(window.IsHandleCreated ? window.Handle : IntPtr.Zero));
+            if (CompletionTrace.FocusEnabled) TraceFocus("hide.before reason=" + (reason ?? "unspecified"));
             window.Hide();
+            TraceFocus("hide.after");
         }
 
         /// <summary>
@@ -1330,6 +1482,7 @@ namespace MSSQLTool.Completion
         public void Dispose()
         {
             try { Application.RemoveMessageFilter(pointerFilter); } catch (Exception) { }
+            ColorSettingsRuntime.Changed -= OnColorSettingsChanged;
             if (themeEventSubscribed)
             {
                 try { VSColorTheme.ThemeChanged -= OnVsThemeChanged; } catch { }
@@ -1385,6 +1538,37 @@ namespace MSSQLTool.Completion
 
         private sealed class CompletionForm : Form
         {
+            [StructLayout(LayoutKind.Sequential)]
+            private struct MinMaxInfo
+            {
+                public NativePoint Reserved, MaxSize, MaxPosition, MinTrackSize, MaxTrackSize;
+            }
+
+            public Size MinimumTrackSize { get; set; }
+            private const int WmGetMinMaxInfo = 0x0024;
+            private const int DwmBorderColorAttribute = 34;
+            private uint frameColor = uint.MaxValue;
+
+            public uint FrameColor
+            {
+                set
+                {
+                    frameColor = value;
+                    if (IsHandleCreated) ApplyFrameColor();
+                }
+            }
+
+            protected override void OnHandleCreated(EventArgs e)
+            {
+                base.OnHandleCreated(e);
+                ApplyFrameColor();
+            }
+
+            private void ApplyFrameColor()
+            {
+                // Older Windows versions reject this attribute. The client border still paints.
+                DwmSetWindowAttribute(Handle, DwmBorderColorAttribute, ref frameColor, sizeof(uint));
+            }
             private const int WmMouseActivate = 0x0021;
             private const int WmEnterSizeMove = 0x0231;
             private const int WmExitSizeMove = 0x0232;
@@ -1406,6 +1590,7 @@ namespace MSSQLTool.Completion
                 get
                 {
                     CreateParams cp = base.CreateParams;
+                    cp.Style = (cp.Style & ~0x00C00000) | 0x00040000; // Remove WS_CAPTION, keep WS_THICKFRAME.
                     cp.ExStyle |= 0x08000000; // WS_EX_NOACTIVATE
                     return cp;
                 }
@@ -1424,6 +1609,14 @@ namespace MSSQLTool.Completion
                 }
 
                 base.WndProc(ref m);
+
+                if (m.Msg == WmGetMinMaxInfo && m.LParam != IntPtr.Zero && !MinimumTrackSize.IsEmpty)
+                {
+                    var info = Marshal.PtrToStructure<MinMaxInfo>(m.LParam);
+                    info.MinTrackSize.X = MinimumTrackSize.Width;
+                    info.MinTrackSize.Y = MinimumTrackSize.Height;
+                    Marshal.StructureToPtr(info, m.LParam, false);
+                }
 
                 if (m.Msg == WmEnterSizeMove)
                 {

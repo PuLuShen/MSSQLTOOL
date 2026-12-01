@@ -711,6 +711,7 @@ namespace MSSQLTool.Completion
             if (existing == null || incoming == null) return false;
             if (existing.Kind != incoming.Kind) return false;
             if (existing.IsTableValuedFunction != incoming.IsTableValuedFunction) return false;
+            if (existing.HasTrigger != incoming.HasTrigger) return false;
             if (!string.Equals(existing.SynonymBaseObjectName ?? string.Empty, incoming.SynonymBaseObjectName ?? string.Empty,
                     StringComparison.OrdinalIgnoreCase)) return false;
             if (existing.Columns.Count != incoming.Columns.Count) return false;
@@ -1241,13 +1242,14 @@ SELECT COUNT_BIG(*) FROM sys.check_constraints cc JOIN sys.objects o ON o.object
             int objectId;
             string type;
             bool isSystem;
+            bool hasTrigger;
 
             using (var command = connection.CreateCommand())
             {
                 command.CommandTimeout = 15;
                 command.CommandText = reference.Schema == null
-                    ? @"SELECT TOP (2) o.object_id,o.type,o.is_ms_shipped FROM sys.all_objects o WHERE o.name=@name;"
-                    : @"SELECT TOP (2) o.object_id,o.type,o.is_ms_shipped FROM sys.all_objects o JOIN sys.schemas s ON s.schema_id=o.schema_id WHERE o.name=@name AND s.name=@schema;";
+                    ? @"SELECT TOP (2) o.object_id,o.type,o.is_ms_shipped,CONVERT(bit,CASE WHEN EXISTS (SELECT 1 FROM sys.triggers tr WHERE tr.parent_id=o.object_id) THEN 1 ELSE 0 END) FROM sys.all_objects o WHERE o.name=@name;"
+                    : @"SELECT TOP (2) o.object_id,o.type,o.is_ms_shipped,CONVERT(bit,CASE WHEN EXISTS (SELECT 1 FROM sys.triggers tr WHERE tr.parent_id=o.object_id) THEN 1 ELSE 0 END) FROM sys.all_objects o JOIN sys.schemas s ON s.schema_id=o.schema_id WHERE o.name=@name AND s.name=@schema;";
                 command.Parameters.AddWithValue("@name", reference.Name);
                 if (reference.Schema != null) command.Parameters.AddWithValue("@schema", reference.Schema);
 
@@ -1257,6 +1259,7 @@ SELECT COUNT_BIG(*) FROM sys.check_constraints cc JOIN sys.objects o ON o.object
                     objectId = reader.GetInt32(0);
                     type = reader.GetString(1);
                     isSystem = !reader.IsDBNull(2) && reader.GetBoolean(2);
+                    hasTrigger = !reader.IsDBNull(3) && reader.GetBoolean(3);
                     if (reader.Read()) { ambiguous = true; return null; }
                 }
             }
@@ -1268,7 +1271,8 @@ SELECT COUNT_BIG(*) FROM sys.check_constraints cc JOIN sys.objects o ON o.object
                 Name = reference.Name,
                 Kind = ToKind(type),
                 IsTableValuedFunction = type == "IF" || type == "TF" || type == "FT",
-                IsSystem = isSystem
+                IsSystem = isSystem,
+                HasTrigger = hasTrigger
             };
 
             using (var command = connection.CreateCommand())

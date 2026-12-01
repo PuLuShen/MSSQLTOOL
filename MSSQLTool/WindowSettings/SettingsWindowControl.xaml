@@ -3,6 +3,7 @@
 	xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
 	xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
 	xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+    xmlns:wfi="clr-namespace:System.Windows.Forms.Integration;assembly=WindowsFormsIntegration"
 	mc:Ignorable="d"
     Name="MyToolWindow"
     Background="{DynamicResource ToolThemeBackgroundBrush}"
@@ -87,43 +88,93 @@
                     </Setter.Value>
                 </Setter>
             </Style>
+
+            <!-- Settings are numerous enough that a horizontal tab strip quickly becomes
+                 crowded.  A fixed-width navigation rail keeps every category readable and
+                 leaves the remaining width to the active page. -->
+            <Style x:Key="SettingsNavigationTabStyle" TargetType="TabItem">
+                <Setter Property="Foreground" Value="{DynamicResource ToolThemeForegroundBrush}" />
+                <Setter Property="Background" Value="Transparent" />
+                <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                <Setter Property="VerticalContentAlignment" Value="Stretch" />
+                <Setter Property="Margin" Value="8,2" />
+                <Setter Property="MinHeight" Value="38" />
+                <Setter Property="Width" Value="210" />
+                <Setter Property="Template">
+                    <Setter.Value>
+                        <ControlTemplate TargetType="TabItem">
+                            <Border x:Name="NavigationItem"
+                                    Background="{TemplateBinding Background}"
+                                    BorderBrush="Transparent"
+                                    BorderThickness="3,0,0,0"
+                                    CornerRadius="2"
+                                    Padding="13,8,10,8">
+                                <ContentPresenter ContentSource="Header"
+                                                  HorizontalAlignment="Left"
+                                                  VerticalAlignment="Center"
+                                                  RecognizesAccessKey="True" />
+                            </Border>
+                            <ControlTemplate.Triggers>
+                                <Trigger Property="IsMouseOver" Value="True">
+                                    <Setter TargetName="NavigationItem" Property="Background"
+                                            Value="{DynamicResource ToolThemeButtonHoverBrush}" />
+                                </Trigger>
+                                <Trigger Property="IsSelected" Value="True">
+                                    <Setter TargetName="NavigationItem" Property="Background"
+                                            Value="{DynamicResource ToolThemeGridSelectionBrush}" />
+                                    <Setter TargetName="NavigationItem" Property="BorderBrush"
+                                            Value="{DynamicResource ToolThemeAccentBrush}" />
+                                    <Setter Property="FontWeight" Value="SemiBold" />
+                                </Trigger>
+                                <Trigger Property="IsEnabled" Value="False">
+                                    <Setter Property="Opacity" Value="0.55" />
+                                </Trigger>
+                            </ControlTemplate.Triggers>
+                        </ControlTemplate>
+                    </Setter.Value>
+                </Setter>
+            </Style>
         </ResourceDictionary>
     </UserControl.Resources>
     
     <DockPanel Background="{DynamicResource ToolThemeBackgroundBrush}">
         <Border DockPanel.Dock="Top"
                 Background="{DynamicResource ToolThemeHeaderBackgroundBrush}"
-                Padding="12" BorderBrush="{DynamicResource ToolThemeBorderBrush}" BorderThickness="0,0,0,1">
+                Padding="18,14" BorderBrush="{DynamicResource ToolThemeBorderBrush}" BorderThickness="0,0,0,1">
             <Grid>
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*"/>
                     <ColumnDefinition Width="Auto"/>
                 </Grid.ColumnDefinitions>
-                <TextBlock Grid.Column="0"
-                           Text="MSSQL Tool - Settings"
-                           FontWeight="Bold"
-                           FontSize="20"
-                           VerticalAlignment="Center"
-                           HorizontalAlignment="Center"/>
-                <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
-                    <TextBox x:Name="SettingsSearchBox" Width="180" VerticalContentAlignment="Center"
-                             Padding="4,2" ToolTip="Filter settings pages by name"
+                <StackPanel Grid.Column="0" VerticalAlignment="Center">
+                    <TextBlock Text="MSSQL Tool Settings" FontWeight="Bold" FontSize="20" />
+                    <TextBlock Text="Choose a category on the left, then adjust its options on the right."
+                               Margin="0,3,0,0" Opacity="0.72" />
+                </StackPanel>
+                <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center" Margin="24,0,0,0">
+                    <TextBlock Text="Find a category" VerticalAlignment="Center" Margin="0,0,8,0" Opacity="0.8" />
+                    <TextBox x:Name="SettingsSearchBox" Width="210" Height="28" VerticalContentAlignment="Center"
+                             Padding="7,2" ToolTip="Filter settings pages by name"
                              TextChanged="SettingsSearchBox_TextChanged"/>
-                    <Button x:Name="Button_RestoreDefaults" Content="Restore defaults" Width="120"
-                            Height="24" Margin="8,0,0,0" Click="Button_RestoreDefaults_Click"
+                    <Button x:Name="Button_RestoreDefaults" Content="Restore page defaults" MinWidth="140"
+                            Height="28" Margin="10,0,0,0" Click="Button_RestoreDefaults_Click"
                             ToolTip="Reset the settings on the current page to their default values"/>
                 </StackPanel>
             </Grid>
         </Border>
 
         <TabControl x:Name="SettingsTabs"
-                    Margin="5"
+                    TabStripPlacement="Left"
+                    ItemContainerStyle="{StaticResource SettingsNavigationTabStyle}"
+                    Margin="0"
+                    Padding="0"
                     Background="{DynamicResource ToolThemeBackgroundBrush}"
                     BorderBrush="{DynamicResource ToolThemeBorderBrush}"
-					BorderThickness="1">
+					BorderThickness="0">
 
-            <TabItem Header="Language">
-                <StackPanel Margin="16" MaxWidth="520" HorizontalAlignment="Left">
+            <TabItem Header="General" Tag="Language Storage">
+                <ScrollViewer VerticalScrollBarVisibility="Auto">
+                <StackPanel Margin="16" MaxWidth="760" HorizontalAlignment="Left">
                     <TextBlock Text="Interface language:" Margin="0,0,0,8" />
                     <ComboBox x:Name="UiLanguageSelector" Width="220" HorizontalAlignment="Left" SelectedValuePath="Tag">
                         <ComboBoxItem Content="Simplified Chinese" Tag="zh-CN" />
@@ -139,11 +190,7 @@
                             Click="Button_ApplyLanguage_Click" />
                     <TextBlock Text="The language setting applies immediately to MSSQL Tool windows and menu/toolbar labels."
                                TextWrapping="Wrap" Margin="0,10,0,0" />
-                </StackPanel>
-            </TabItem>
-
-            <TabItem Header="Storage">
-                <StackPanel Margin="16" MaxWidth="760" HorizontalAlignment="Left">
+                    <Separator Margin="0,20,0,16"/>
                     <TextBlock Text="Data and configuration folder" FontWeight="SemiBold" Margin="0,0,0,8"/>
                     <TextBlock TextWrapping="Wrap" Opacity="0.8" Margin="0,0,0,12"
                                Text="MSSQL Tool keeps its settings, query history, GitHub sync profiles, snippets, query templates and log files in one folder. Point that folder at another drive, a synced folder or a portable device to keep the data outside your Windows profile. The pointer itself stays in the registry, and every setting is mirrored there, so the default location keeps working if the folder is unavailable. A query template folder you picked yourself is left where it is."/>
@@ -180,26 +227,50 @@
                     <TextBlock TextWrapping="Wrap" Opacity="0.8" Margin="0,10,0,0"
                                Text="Changes apply immediately: the query history, snippets, query templates and settings move to the new folder at once. The log file follows after the next SSMS start."/>
                 </StackPanel>
+                </ScrollViewer>
             </TabItem>
 
-            <TabItem Header="Keyboard shortcuts">
-                <StackPanel Margin="16" MaxWidth="620" HorizontalAlignment="Left">
-                    <TextBlock Text="Script Object Definition" FontWeight="SemiBold" Margin="0,0,0,8"/>
-                    <Grid>
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="170"/>
-                            <ColumnDefinition Width="220"/>
-                            <ColumnDefinition Width="Auto"/>
-                        </Grid.ColumnDefinitions>
-                        <TextBlock Grid.Column="0" Text="Open definition script:" VerticalAlignment="Center"/>
-                        <TextBox Grid.Column="1" x:Name="ScriptObjectShortcut" Margin="0,0,8,0"
-                                 VerticalContentAlignment="Center" ToolTip="Examples: F12, Ctrl+F12, Ctrl+Shift+O, or None"/>
-                        <Button Grid.Column="2" Content="Apply" Width="90" Click="Button_ApplyScriptObjectShortcut_Click"
-                                Style="{DynamicResource PrimaryButtonStyle}"/>
-                    </Grid>
-                    <TextBlock Text="Select an object name in the SQL editor, then use this shortcut to open its definition script. Enter None to remove the shortcut."
-                               TextWrapping="Wrap" Opacity="0.8" Margin="0,10,0,0"/>
-                </StackPanel>
+            <TabItem Header="Query session recovery">
+                <ScrollViewer VerticalScrollBarVisibility="Auto">
+                    <ContentControl x:Name="QuerySessionRecoveryContent" Margin="12"
+                                    Loaded="QuerySessionRecoveryContent_Loaded"/>
+                </ScrollViewer>
+            </TabItem>
+
+            <TabItem Header="Tools and shortcuts" Tag="Keyboard shortcuts">
+                <DockPanel Margin="16">
+                    <TextBlock DockPanel.Dock="Top" Margin="0,0,0,10" TextWrapping="Wrap"
+                               Text="Enter a shortcut such as Ctrl+Shift+O, or None to remove it."/>
+                    <ListView x:Name="ToolMenuTable" ItemContainerStyle="{StaticResource SettingsListViewItemStyle}"
+                              SizeChanged="ToolMenuTable_SizeChanged">
+                        <ListView.View>
+                            <GridView ColumnHeaderContainerStyle="{StaticResource SettingsGridViewHeaderStyle}">
+                                <GridViewColumn Header="Tools menu command" Width="235" DisplayMemberBinding="{Binding Caption}"/>
+                                <GridViewColumn Header="Visible" Width="85">
+                                    <GridViewColumn.CellTemplate>
+                                        <DataTemplate>
+                                            <CheckBox IsChecked="{Binding Visible, Mode=OneWay}" IsEnabled="{Binding CanHide}"
+                                                      Click="ToolMenuVisible_Click" AutomationProperties.Name="{Binding Caption}"/>
+                                        </DataTemplate>
+                                    </GridViewColumn.CellTemplate>
+                                </GridViewColumn>
+                                <GridViewColumn Header="Current shortcut" Width="175" DisplayMemberBinding="{Binding CurrentShortcut}"/>
+                                <GridViewColumn Header="New shortcut" Width="210">
+                                    <GridViewColumn.CellTemplate>
+                                        <DataTemplate>
+                                            <DockPanel>
+                                                <Button DockPanel.Dock="Right" Content="{Binding ApplyCaption}" Margin="6,0,0,0"
+                                                        Click="ApplyToolMenuShortcut_Click"/>
+                                                <TextBox Text="{Binding NewShortcut, UpdateSourceTrigger=PropertyChanged}"
+                                                         MinWidth="90" AutomationProperties.Name="{Binding Caption}"/>
+                                            </DockPanel>
+                                        </DataTemplate>
+                                    </GridViewColumn.CellTemplate>
+                                </GridViewColumn>
+                            </GridView>
+                        </ListView.View>
+                    </ListView>
+                </DockPanel>
             </TabItem>
 
             <TabItem Header="SQL Completion">
@@ -210,6 +281,7 @@
                             <ColumnDefinition Width="*"/>
                         </Grid.ColumnDefinitions>
                         <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto"/>
                             <RowDefinition Height="Auto"/>
                             <RowDefinition Height="Auto"/>
                         </Grid.RowDefinitions>
@@ -278,41 +350,63 @@
                             </StackPanel>
                         </StackPanel>
 
-                        <StackPanel Grid.Row="0" Grid.Column="1" Margin="28,0,0,0"
-                                    IsEnabled="{Binding IsChecked, ElementName=UseSqlCompletion}">
-                            <TextBlock Text="Recently used suggestions" FontWeight="SemiBold" Margin="0,0,0,4"/>
-                            <CheckBox x:Name="CompletionPreferRecent" Content="Prefer recently used suggestions" Margin="0,2,0,6"
-                                      ToolTip="Adds a small ranking bonus to suggestions accepted before in the same database."/>
-                            <ListBox x:Name="CompletionRecentList" Height="260" MinHeight="160"
-                                     HorizontalContentAlignment="Stretch"
-                                     DisplayMemberPath="Summary"/>
-                            <Grid Margin="0,8,0,0">
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="Auto"/>
-                                    <ColumnDefinition Width="Auto"/>
-                                    <ColumnDefinition Width="*"/>
-                                </Grid.ColumnDefinitions>
-                                <Button Content="Remove selected" Width="120" Click="Button_RemoveRecentCompletion_Click"/>
-                                <Button Grid.Column="1" Content="Clear history" Width="100" Margin="8,0,0,0"
-                                        Click="Button_ClearRecentCompletions_Click"/>
-                                <Button Grid.Column="2" Content="Clear and refresh completion cache"
-                                        HorizontalAlignment="Right" MinWidth="220"
-                                        Click="Button_RefreshCompletionMetadata_Click"/>
-                            </Grid>
-                            <TextBlock x:Name="CompletionMetadataStatus" TextWrapping="Wrap" Opacity="0.8" Margin="0,10,0,0"/>
-                            <Button Content="Show metadata cache status" HorizontalAlignment="Left" MinWidth="200" Margin="0,10,0,0"
-                                    Click="Button_ShowCompletionCacheStatus_Click"/>
-                            <TextBlock x:Name="CompletionCacheDiagnostics" TextWrapping="Wrap" Opacity="0.8" Margin="0,8,0,0"
-                                       FontFamily="Consolas" FontSize="11"/>
-                        </StackPanel>
-
-                        <StackPanel Grid.Row="1" Grid.ColumnSpan="2" Orientation="Horizontal" Margin="0,18,0,0">
+                        <StackPanel Grid.Row="1" Grid.ColumnSpan="2" Margin="0,18,0,0">
                             <Button Content="Save" Click="Button_SaveSqlCompletion_Click"
                                     Style="{DynamicResource PrimaryButtonStyle}"
-                                    Width="90" Height="26"/>
-                            <TextBlock MaxWidth="620" Margin="14,0,0,0" VerticalAlignment="Center"
+                                    Width="90" Height="26" HorizontalAlignment="Left"/>
+                            <TextBlock MaxWidth="620" Margin="0,6,0,0" HorizontalAlignment="Left" VerticalAlignment="Center"
                                        TextWrapping="Wrap" Opacity="0.8"
                                        Text="The setting applies immediately. Ctrl+Space can still open completion when automatic popup is disabled."/>
+                        </StackPanel>
+                        <StackPanel Grid.Row="2" Grid.ColumnSpan="2" Margin="0,22,0,0">
+                            <Separator Margin="0,0,0,12"/>
+                            <TextBlock Text="Recently used suggestions" FontWeight="SemiBold" Margin="0,0,0,4"/>
+                            <CheckBox x:Name="CompletionPreferRecent" Content="Prefer recently used suggestions" Margin="0,2,0,8"
+                                      ToolTip="Adds a small ranking bonus to suggestions accepted before in the same database."
+                                      IsEnabled="{Binding IsChecked, ElementName=UseSqlCompletion}"/>
+                            <WrapPanel Margin="0,0,0,6">
+                                <TextBlock Text="Search:" VerticalAlignment="Center" Margin="0,0,6,4"/>
+                                <TextBox x:Name="RecentCompletionSearch" Width="175" Margin="0,0,12,4"
+                                         TextChanged="RecentCompletionFilter_Changed"/>
+                                <ComboBox x:Name="RecentCompletionKind" Width="145" Margin="0,0,8,4"
+                                          SelectionChanged="RecentCompletionFilter_Changed"/>
+                                <ComboBox x:Name="RecentCompletionScope" Width="170" Margin="0,0,8,4"
+                                          SelectionChanged="RecentCompletionFilter_Changed"/>
+                                <ComboBox x:Name="RecentCompletionSort" Width="140" Margin="0,0,8,4"
+                                          SelectionChanged="RecentCompletionFilter_Changed" SelectedIndex="0">
+                                    <ComboBoxItem Content="Most recent"/>
+                                    <ComboBoxItem Content="Most used"/>
+                                </ComboBox>
+                                <Button Content="Clear filters" Click="ClearRecentCompletionFilters_Click" Margin="0,0,0,4"/>
+                            </WrapPanel>
+                            <ListView x:Name="CompletionRecentList" Height="280"
+                                      ItemContainerStyle="{StaticResource SettingsListViewItemStyle}">
+                                <ListView.View>
+                                    <GridView ColumnHeaderContainerStyle="{StaticResource SettingsGridViewHeaderStyle}">
+                                        <GridViewColumn x:Name="RecentSuggestionColumn" Header="Suggestion" Width="230" DisplayMemberBinding="{Binding Display}"/>
+                                        <GridViewColumn x:Name="RecentKindColumn" Header="Type" Width="105" DisplayMemberBinding="{Binding Kind}"/>
+                                        <GridViewColumn x:Name="RecentScopeColumn" Header="Scope" Width="200" DisplayMemberBinding="{Binding Scope}"/>
+                                        <GridViewColumn x:Name="RecentCountColumn" Header="Uses" Width="65" DisplayMemberBinding="{Binding Count}"/>
+                                        <GridViewColumn x:Name="RecentTimeColumn" Header="Last used" Width="145"
+                                                        DisplayMemberBinding="{Binding LastUsedLocal, StringFormat={}{0:g}}"/>
+                                    </GridView>
+                                </ListView.View>
+                            </ListView>
+                            <TextBlock x:Name="RecentCompletionStatus" Margin="0,6,0,0" Opacity="0.8"/>
+                            <WrapPanel Margin="0,8,0,0">
+                                <Button Content="Remove selected" Margin="0,0,8,4" Click="Button_RemoveRecentCompletion_Click"/>
+                                <Button Content="Clear history" Margin="0,0,8,4" Click="Button_ClearRecentCompletions_Click"/>
+                            </WrapPanel>
+                            <Separator Margin="0,12,0,8"/>
+                            <WrapPanel IsEnabled="{Binding IsChecked, ElementName=UseSqlCompletion}">
+                                <Button Content="Clear and refresh completion cache" Margin="0,0,8,4"
+                                        Click="Button_RefreshCompletionMetadata_Click"/>
+                                <Button Content="Show metadata cache status" Margin="0,0,8,4"
+                                        Click="Button_ShowCompletionCacheStatus_Click"/>
+                            </WrapPanel>
+                            <TextBlock x:Name="CompletionMetadataStatus" TextWrapping="Wrap" Opacity="0.8" Margin="0,6,0,0"/>
+                            <TextBlock x:Name="CompletionCacheDiagnostics" TextWrapping="Wrap" Opacity="0.8" Margin="0,8,0,0"
+                                       FontFamily="Consolas" FontSize="11"/>
                         </StackPanel>
                     </Grid>
                 </ScrollViewer>
@@ -407,23 +501,27 @@
             </TabItem>
 
             <TabItem Header="Code Analysis" Tag="Code Analysis">
-                <StackPanel Margin="16" MaxWidth="620" HorizontalAlignment="Left">
+                <DockPanel Margin="16">
+                <StackPanel DockPanel.Dock="Top">
                     <TextBlock Text="SQL analysis" FontWeight="SemiBold" Margin="0,0,0,8"/>
-                    <CheckBox x:Name="AnalysisEnabled" Content="Enable code analysis" Margin="0,4"
+                    <WrapPanel>
+                    <CheckBox x:Name="AnalysisEnabled" Content="Enable code analysis" Margin="0,4,18,4"
                               Checked="AnalysisFlag_Changed" Unchecked="AnalysisFlag_Changed"/>
-                    <CheckBox x:Name="AnalysisSquiggles" Content="Underline findings in the editor (squiggles)" Margin="0,4"
+                    <CheckBox x:Name="AnalysisSquiggles" Content="Underline findings in the editor (squiggles)" Margin="0,4,18,4"
                               Checked="AnalysisFlag_Changed" Unchecked="AnalysisFlag_Changed"/>
-                    <CheckBox x:Name="AnalysisInfoSquiggles" Content="Also underline Info-level findings" Margin="18,0,0,4"/>
+                    <CheckBox x:Name="AnalysisInfoSquiggles" Content="Also underline Info-level findings" Margin="0,4,18,4"/>
                     <CheckBox x:Name="AnalysisHover" Content="Show the rule explanation when hovering a squiggle" Margin="0,4"/>
+                    </WrapPanel>
                     <TextBlock Text="The Code Analysis tool window always lists findings; these switches only control what the editor draws."
                                TextWrapping="Wrap" Opacity="0.8" Margin="0,8,0,0"/>
                     <StackPanel Orientation="Horizontal" Margin="0,14,0,0">
                         <Button Content="Save" Click="Button_SaveAnalysisSettings_Click"
                                 Style="{DynamicResource PrimaryButtonStyle}" Width="90"/>
-                        <Button Content="Manage rules and severities..." Click="Button_ManageAnalysisRules_Click"
-                                Width="200" Margin="10,0,0,0"/>
                     </StackPanel>
+                    <TextBlock Text="Code analysis rules" FontWeight="SemiBold" Margin="0,16,0,6"/>
                 </StackPanel>
+                <wfi:WindowsFormsHost x:Name="AnalysisRulesHost"/>
+                </DockPanel>
             </TabItem>
 
             <TabItem Header="Code Format">
@@ -703,6 +801,103 @@
             </TabItem>
 
 
+            <TabItem Header="Colors" Tag="Colors">
+                <Grid Margin="10">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="*"/>
+                        <RowDefinition Height="Auto"/>
+                    </Grid.RowDefinitions>
+
+                    <StackPanel Grid.Row="0" Margin="0,0,0,10">
+                        <TextBlock Text="Editor highlight and completion popup colors" FontWeight="SemiBold"/>
+                        <TextBlock Margin="0,4,0,0" TextWrapping="Wrap" Opacity="0.8"
+                                   Text="Tick an entry to use its color. Click the swatch to pick a custom color, and use Reset to return one entry to its default. Editor highlights disappear while they are unticked; completion colors fall back to their built-in color."/>
+                        <TextBlock Margin="0,4,0,0" TextWrapping="Wrap" Opacity="0.8" FontStyle="Italic"
+                                   Text="The editor colors follow the SSMS theme until you pick one, so a light and a dark theme both stay readable."/>
+                    </StackPanel>
+
+                    <ListView Grid.Row="1" x:Name="ColorSettingsListView"
+                              Background="{DynamicResource ToolThemeBackgroundBrush}"
+                              BorderBrush="{DynamicResource ToolThemeBorderBrush}"
+                              Foreground="{DynamicResource ToolThemeForegroundBrush}"
+                              ItemContainerStyle="{StaticResource SettingsListViewItemStyle}"
+                              SelectionMode="Single"
+                              ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+                        <ListView.View>
+                            <GridView ColumnHeaderContainerStyle="{StaticResource SettingsGridViewHeaderStyle}">
+                                <GridViewColumn Header="Enabled" Width="70">
+                                    <GridViewColumn.CellTemplate>
+                                        <DataTemplate>
+                                            <CheckBox IsChecked="{Binding IsEnabled, Mode=TwoWay}"
+                                                      VerticalAlignment="Center"
+                                                      Click="ColorSettingEnabled_Click"/>
+                                        </DataTemplate>
+                                    </GridViewColumn.CellTemplate>
+                                </GridViewColumn>
+                                <GridViewColumn Header="Color" Width="60">
+                                    <GridViewColumn.CellTemplate>
+                                        <DataTemplate>
+                                            <Border Width="36" Height="18" CornerRadius="2"
+                                                    Background="{Binding SwatchBrush}"
+                                                    BorderBrush="{DynamicResource ToolThemeBorderBrush}" BorderThickness="1"
+                                                    Cursor="Hand"
+                                                    ToolTip="{Binding SwatchToolTip}"
+                                                    MouseLeftButtonUp="ColorSettingSwatch_Click"/>
+                                        </DataTemplate>
+                                    </GridViewColumn.CellTemplate>
+                                </GridViewColumn>
+                                <GridViewColumn Header="Setting" Width="405">
+                                    <GridViewColumn.CellTemplate>
+                                        <DataTemplate>
+                                            <StackPanel Margin="0,2">
+                                                <TextBlock Text="{Binding DisplayName}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+                                                <TextBlock Text="{Binding Description}" Opacity="0.75" FontSize="11"
+                                                           TextWrapping="Wrap"/>
+                                                <StackPanel Orientation="Horizontal" Visibility="{Binding OpacityVisibility}">
+                                                    <TextBlock Text="{Binding OpacityLabel}" VerticalAlignment="Center"/>
+                                                    <Slider Width="105" Margin="8,0" Minimum="20" Maximum="100"
+                                                            TickFrequency="1" IsSnapToTickEnabled="True"
+                                                            Value="{Binding OpacityPercent, Mode=TwoWay}"/>
+                                                    <TextBlock Text="{Binding OpacityPercent, StringFormat={}{0}%}" VerticalAlignment="Center"/>
+                                                </StackPanel>
+                                            </StackPanel>
+                                        </DataTemplate>
+                                    </GridViewColumn.CellTemplate>
+                                </GridViewColumn>
+                                <GridViewColumn Header="Default" Width="175" DisplayMemberBinding="{Binding DefaultText}"/>
+                                <GridViewColumn Header="Reset" Width="80">
+                                    <GridViewColumn.CellTemplate>
+                                        <DataTemplate>
+                                            <Button Content="Reset" Padding="8,1"
+                                                    Click="ColorSettingReset_Click"/>
+                                        </DataTemplate>
+                                    </GridViewColumn.CellTemplate>
+                                </GridViewColumn>
+                            </GridView>
+                        </ListView.View>
+                    </ListView>
+
+                    <StackPanel Grid.Row="2" Orientation="Horizontal" Margin="0,10,0,0">
+                        <Button x:Name="button_SaveColorSettings"
+                                Click="Button_SaveColorSettings_Click"
+                                Style="{DynamicResource PrimaryButtonStyle}"
+                                Width="90" Height="24" FontWeight="Bold">
+                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                <Viewbox Width="16" Height="16" Margin="0,0,4,0">
+                                    <Path Fill="{DynamicResource ToolThemePrimaryButtonForegroundBrush}" Stretch="Fill" SnapsToDevicePixels="True" Data="{StaticResource SaveIconGeometry}"/>
+                                </Viewbox>
+                                <TextBlock Text="Save" VerticalAlignment="Center" Foreground="{DynamicResource ToolThemePrimaryButtonForegroundBrush}"/>
+                            </StackPanel>
+                        </Button>
+                        <Button x:Name="button_ResetAllColors" Content="Reset all" Click="Button_ResetAllColors_Click"
+                                Width="90" Height="24" Margin="8,0,0,0"/>
+                        <TextBlock x:Name="ColorSettingsSaveStatus" Margin="10,0,0,0" VerticalAlignment="Center"
+                                   Opacity="0.8" Text="No unsaved changes"/>
+                    </StackPanel>
+                </Grid>
+            </TabItem>
+
             <TabItem Header="Updates">
                 <Grid Margin="5">
                     <Grid.RowDefinitions>
@@ -827,8 +1022,11 @@
                                   Checked="TestModeCheckBox_Changed" Unchecked="TestModeCheckBox_Changed"/>
                         <CheckBox x:Name="DetailedCompletionCheckBox" Content="Detailed autocomplete" Margin="16,0,0,0"
                                   VerticalAlignment="Center" IsEnabled="False"
-                                  ToolTip="Records the statement context, the analyzed completion context, the caret position and the popup contents for every autocomplete request. Produces a lot of text, so it only applies while Test mode is on."
+                                  ToolTip="Records the statement context, the analyzed completion context, the caret position and the popup contents for every autocomplete request. Connection details and the values typed into the statement are masked before they are written. Produces a lot of text, so it only applies while Test mode is on."
                                   Checked="DetailedCompletionCheckBox_Changed" Unchecked="DetailedCompletionCheckBox_Changed"/>
+                        <CheckBox x:Name="CompletionFocusCheckBox" Content="Autocomplete focus trace" Margin="16,0,0,0"
+                                  VerticalAlignment="Center" IsEnabled="False"
+                                  Checked="CompletionFocusCheckBox_Changed" Unchecked="CompletionFocusCheckBox_Changed"/>
                     </StackPanel>
                     <Border DockPanel.Dock="Top" BorderBrush="#FFCCCCCC" BorderThickness="1" CornerRadius="3" Padding="8" Margin="0,0,0,8">
                         <StackPanel>
@@ -857,6 +1055,9 @@
                                           Checked="LogModuleCheckBox_Changed" Unchecked="LogModuleCheckBox_Changed"/>
                                 <CheckBox x:Name="LogModuleQueryTemplates" Content="Query templates" Margin="0,0,18,4"
                                           ToolTip="Query templates and snippet insertion."
+                                          Checked="LogModuleCheckBox_Changed" Unchecked="LogModuleCheckBox_Changed"/>
+                                <CheckBox x:Name="LogModuleHighlight" Content="Highlight / preview" Margin="0,0,18,4"
+                                          ToolTip="Related-token highlight, parenthesis matching and the object-name hover preview: the token under the caret, its related tokens, the statement context, the colours and what the preview shows."
                                           Checked="LogModuleCheckBox_Changed" Unchecked="LogModuleCheckBox_Changed"/>
                                 <CheckBox x:Name="LogModuleGeneral" Content="Everything else" Margin="0,0,18,4"
                                           ToolTip="Settings, commands, updates and anything not covered by the switches above."

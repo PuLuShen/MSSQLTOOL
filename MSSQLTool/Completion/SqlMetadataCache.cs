@@ -282,7 +282,7 @@ namespace MSSQLTool.Completion
                         using (var command = connection.CreateCommand())
                         {
                             command.CommandTimeout = 20;
-                            command.CommandText = "SELECT s.name,o.name,o.type,o.is_ms_shipped "
+                            command.CommandText = "SELECT s.name,o.name,o.type,o.is_ms_shipped,CONVERT(bit,CASE WHEN EXISTS (SELECT 1 FROM " + catalog + ".[sys].[triggers] tr WHERE tr.parent_id=o.object_id) THEN 1 ELSE 0 END) "
                                 + "FROM " + catalog + ".[sys].[all_objects] o JOIN " + catalog + ".[sys].[schemas] s ON s.schema_id=o.schema_id "
                                 + "WHERE o.type IN ('U','V','P','PC','X','FN','IF','TF','FS','FT') AND (o.is_ms_shipped=0 OR s.name='sys');";
                             using (var reader = command.ExecuteReader())
@@ -291,7 +291,7 @@ namespace MSSQLTool.Completion
                                 {
                                     string schema = reader.GetString(0), name = reader.GetString(1), type = reader.GetString(2);
                                     if (!result.Schemas.Contains(schema)) result.Schemas.Add(schema);
-                                    result.Objects.Add(new DatabaseObjectMetadata { Server = linkedServer, Database = database, Schema = schema, Name = name, Kind = ToKind(type), IsTableValuedFunction = type == "IF" || type == "TF" || type == "FT", IsSystem = !reader.IsDBNull(3) && reader.GetBoolean(3) });
+                                    result.Objects.Add(new DatabaseObjectMetadata { Server = linkedServer, Database = database, Schema = schema, Name = name, Kind = ToKind(type), IsTableValuedFunction = type == "IF" || type == "TF" || type == "FT", IsSystem = !reader.IsDBNull(3) && reader.GetBoolean(3), HasTrigger = !reader.IsDBNull(4) && reader.GetBoolean(4) });
                                 }
                             }
                         }
@@ -384,7 +384,8 @@ namespace MSSQLTool.Completion
                     // snapshot with just the rows read before it - a handful of objects, with no way to
                     // complete the list afterwards.
                     command.CommandText = @"
-SELECT s.name, o.name, o.type, o.is_ms_shipped
+SELECT s.name, o.name, o.type, o.is_ms_shipped,
+       CONVERT(bit,CASE WHEN EXISTS (SELECT 1 FROM sys.triggers tr WHERE tr.parent_id=o.object_id) THEN 1 ELSE 0 END)
 FROM sys.all_objects o
 JOIN sys.schemas s ON s.schema_id=o.schema_id
 WHERE o.type IN ('U','V','P','PC','X','FN','IF','TF','FS','FT')
@@ -402,7 +403,8 @@ WHERE o.type IN ('U','V','P','PC','X','FN','IF','TF','FS','FT')
                                 Name = name,
                                 Kind = ToKind(type),
                                 IsTableValuedFunction = type == "IF" || type == "TF" || type == "FT",
-                                IsSystem = !reader.IsDBNull(3) && reader.GetBoolean(3)
+                                IsSystem = !reader.IsDBNull(3) && reader.GetBoolean(3),
+                                HasTrigger = !reader.IsDBNull(4) && reader.GetBoolean(4)
                             });
                         }
                     }
@@ -528,7 +530,8 @@ WHERE o.type IN ('V','P','PC','FN','IF','TF','FS','FT')
                     // No ORDER BY: the names are sorted in memory, which is what lets the server answer
                     // this query while the object list is still incomplete.
                     command.CommandText = @"
-SELECT s.name,o.name,o.type,o.is_ms_shipped
+SELECT s.name,o.name,o.type,o.is_ms_shipped,
+       CONVERT(bit,CASE WHEN EXISTS (SELECT 1 FROM sys.triggers tr WHERE tr.parent_id=o.object_id) THEN 1 ELSE 0 END)
 FROM sys.all_objects o
 JOIN sys.schemas s ON s.schema_id=o.schema_id
 WHERE o.type IN ('U','V','P','PC','X','FN','IF','TF','FS','FT')
@@ -551,7 +554,8 @@ WHERE o.type IN ('U','V','P','PC','X','FN','IF','TF','FS','FT')
                                 Name = name,
                                 Kind = ToKind(type),
                                 IsTableValuedFunction = type == "IF" || type == "TF" || type == "FT",
-                                IsSystem = !reader.IsDBNull(3) && reader.GetBoolean(3)
+                                IsSystem = !reader.IsDBNull(3) && reader.GetBoolean(3),
+                                HasTrigger = !reader.IsDBNull(4) && reader.GetBoolean(4)
                             });
                         }
                     }

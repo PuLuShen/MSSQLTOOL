@@ -273,6 +273,7 @@ namespace MSSQLTool
                 new KeyValuePair<string, string>("Settings", SettingsFile),
                 new KeyValuePair<string, string>("Logs", LogsFolder),
                 new KeyValuePair<string, string>("Query history", QueryHistoryFolder),
+                new KeyValuePair<string, string>("Query tabs", QueryTabsFolder),
                 new KeyValuePair<string, string>("GitHub sync profiles", GitHubProfilesFile),
                 new KeyValuePair<string, string>("Snippets", SnippetsFile),
                 new KeyValuePair<string, string>("Query templates", QueryTemplatesFolder)

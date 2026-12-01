@@ -13,7 +13,11 @@ namespace MSSQLTool.Completion
     /// </summary>
     internal enum SqlCaretKind
     {
-        Unknown, DataSource, Join, MergeSource, TableSourceTail, JoinSourceTail, SelectList, Predicate, GroupBy, OrderBy, Member
+        Unknown,
+        // "…\n\nE|": the empty line starts the next statement, so the word is its head (EXEC, SELECT,
+        // INSERT…) and not an alias of the source above.
+        StatementStart,
+        DataSource, Join, MergeSource, TableSourceTail, JoinSourceTail, SelectList, Predicate, GroupBy, OrderBy, Member
     }
 
     internal sealed class SqlCaretPosition
@@ -31,6 +35,11 @@ namespace MSSQLTool.Completion
         public string Qualifier { get; set; }
         /// <summary>The word being typed, which is what a replacement replaces.</summary>
         public string Prefix { get; set; }
+        /// <summary>
+        /// True when the caret sits at the end of a complete clause keyword ("FROM|"), so the item
+        /// that fills the slot is inserted beside the keyword and has to bring its own separator.
+        /// </summary>
+        public bool NeedsLeadingSeparator { get; set; }
         /// <summary>True for "dbo..Object": the schema part was left out on purpose.</summary>
         public bool OmittedSchemaQualifier { get; set; }
         /// <summary>True when the member being completed is itself a table source (FROM / JOIN ...).</summary>
@@ -166,6 +175,12 @@ namespace MSSQLTool.Completion
             position.Prefix = text.Substring(wordStart, caret - wordStart);
             bool typingName = position.Prefix.Length > 0;
 
+            // A word that begins a line after an empty line heads the next statement.  The parser
+            // reads it as an alias of the source above and the token scan as the tail of its FROM
+            // clause, so both offered table hints and data types for "…FROM View_DSSJD ⏎ ⏎ E".
+            if (typingName && StartsStatementAfterBlankLine(text, wordStart, position.Prefix))
+                return new SqlCaretPosition { Kind = SqlCaretKind.StatementStart, Prefix = position.Prefix };
+
             // Reuse the tree's own token stream when the caller already parsed the statement (the
             // semantic model does), so a keystroke never lexes the same text twice.  Inside a word
             // the tree is not asked: it would see a name, not the clause slot the caret is filling.
@@ -217,6 +232,71 @@ namespace MSSQLTool.Completion
             int start = caret;
             while (start > 0 && IsWordCharacter(text[start - 1])) start--;
             return start;
+        }
+
+        /// <summary>
+        /// True when the word at <paramref name="wordStart"/> begins a line that follows an empty
+        /// line and the word spells the start of a statement keyword.  In
+        /// "SELECT * FROM View_DSSJD ⏎ ⏎ E" the parser reads E as an alias of the view and the token
+        /// scan as the tail of its FROM clause, so the popup offered table hints and data types
+        /// instead of EXEC.  One line break is not enough — an alias and a clause
+        /// ("FROM dbo.T⏎WHERE …") are written on their own line — and a word that continues the
+        /// statement above keeps it: INSERT/SELECT, WITH/SELECT, UPDATE/SET, UNION/SELECT.
+        /// </summary>
+        private static bool StartsStatementAfterBlankLine(string text, int wordStart, string prefix)
+        {
+            if (prefix.Length == 0 || prefix.Length > 16) return false;
+            if (!char.IsLetter(prefix[0]) && prefix[0] != '_') return false;
+            for (int i = 1; i < prefix.Length; i++)
+            {
+                char c = prefix[i];
+                if (!char.IsLetterOrDigit(c) && c != '_' && c != '$') return false;
+            }
+            // Only a statement head: "DATETIME" or "HeaderName" never passes, "E"/"EXE" does.
+            if (!SqlStatementWindow.Starters.Any(s => s.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)))
+                return false;
+
+            // The word has to open its line: nothing but blanks before it.
+            int lineStart = wordStart;
+            while (lineStart > 0 && (text[lineStart - 1] == ' ' || text[lineStart - 1] == '\t')) lineStart--;
+            if (lineStart == 0 || text[lineStart - 1] != '\n') return false;
+
+            // …and the line above has to be empty, which is how a hand-written script separates
+            // statements.  CRLF leaves a '\r' there, so that one character is not content.
+            int aboveEnd = lineStart - 1;
+            int aboveStart = aboveEnd > 0 ? text.LastIndexOf('\n', aboveEnd - 1) : -1;
+            for (int i = aboveStart + 1; i < aboveEnd; i++)
+                if (text[i] != ' ' && text[i] != '\t' && text[i] != '\r') return false;
+
+            // The window's own continuation rules decide whether the word still belongs to the
+            // statement above: "INSERT … ⏎ ⏎ SELECT", "WITH cte … ⏎ ⏎ SELECT", "UPDATE T ⏎ ⏎ SET".
+            return !SqlStatementWindow.IsContinuation(LeadingWord(text), prefix, text, wordStart, false);
+        }
+
+        /// <summary>The first word of the analyzed text, skipping leading blanks and comments.</summary>
+        private static string LeadingWord(string text)
+        {
+            int index = 0;
+            while (index < text.Length)
+            {
+                char c = text[index];
+                if (char.IsWhiteSpace(c)) { index++; continue; }
+                if (c == '-' && index + 1 < text.Length && text[index + 1] == '-')
+                {
+                    while (index < text.Length && text[index] != '\n') index++;
+                    continue;
+                }
+                if (c == '/' && index + 1 < text.Length && text[index + 1] == '*')
+                {
+                    int close = text.IndexOf("*/", index + 2, StringComparison.Ordinal);
+                    index = close < 0 ? text.Length : close + 2;
+                    continue;
+                }
+                break;
+            }
+            int start = index;
+            while (index < text.Length && (char.IsLetterOrDigit(text[index]) || text[index] == '_')) index++;
+            return index > start ? text.Substring(start, index - start) : string.Empty;
         }
 
         private static TSqlFragment Parse(string text)
@@ -273,6 +353,22 @@ namespace MSSQLTool.Completion
                 dropped = count - 1;
                 count--;
                 typingWord = true;
+            }
+            // A complete clause keyword ending at the caret is the clause itself, not a word inside
+            // the previous one.  "FROM|" is the source slot that "FROM |" is; leaving the keyword in
+            // the prefix instead filtered the sources by "FROM" and answered with SELECT-list
+            // keywords, functions and sys.* objects.  The position owns the slot and the callers add
+            // the separator, because the keyword itself stays in the document.
+            if (typingWord && dropped >= 0
+                && tokens[dropped].Offset + (tokens[dropped].Text?.Length ?? 0) == caret)
+            {
+                SqlCaretPosition keywordSlot = SlotAfterKeyword(Word(tokens[dropped]));
+                if (keywordSlot != null)
+                {
+                    keywordSlot.Prefix = string.Empty;
+                    keywordSlot.NeedsLeadingSeparator = true;
+                    return keywordSlot;
+                }
             }
             if (count == 0) return position;
 
@@ -411,6 +507,46 @@ namespace MSSQLTool.Completion
                 // CROSS JOIN and APPLY take no ON clause, so ON must not be offered there.
                 position.TakesOn = keyword != "APPLY" && PreviousWord(tokens, depths, clause, level) != "CROSS";
             return position;
+        }
+
+        /// <summary>
+        /// True when a word typed at the caret is itself a complete clause keyword ("FROM",
+        /// "JOIN", "WHERE"...).  The cached candidate list is dropped on that keystroke: the list
+        /// was built for the slot before the keyword, and the keyword opens a different one.
+        /// </summary>
+        internal static bool IsSlotOpeningKeyword(string word)
+            => SlotAfterKeyword((word ?? string.Empty).ToUpperInvariant()) != null;
+
+        /// <summary>
+        /// The slot a complete clause keyword opens.  Only the keywords whose operand is written
+        /// directly after them with one blank are listed; two-word headers ("GROUP BY") keep the
+        /// keyword list, which replaces the half-typed word with the whole header.
+        /// </summary>
+        private static SqlCaretPosition SlotAfterKeyword(string keyword)
+        {
+            switch (keyword)
+            {
+                case "FROM":
+                    return new SqlCaretPosition { Kind = SqlCaretKind.DataSource, EnclosingClause = "FROM" };
+                case "JOIN":
+                    return new SqlCaretPosition { Kind = SqlCaretKind.Join, EnclosingClause = "JOIN" };
+                case "APPLY":
+                    return new SqlCaretPosition { Kind = SqlCaretKind.Join, EnclosingClause = "APPLY" };
+                case "SELECT":
+                    return new SqlCaretPosition { Kind = SqlCaretKind.SelectList, EnclosingClause = "SELECT" };
+                case "WHERE":
+                case "HAVING":
+                case "ON":
+                    return new SqlCaretPosition
+                    {
+                        Kind = SqlCaretKind.Predicate,
+                        InPredicateClause = true,
+                        PredicateOwner = keyword,
+                        EnclosingClause = keyword
+                    };
+                default:
+                    return null;
+            }
         }
 
         private static string Word(TSqlParserToken token) => (token?.Text ?? string.Empty).ToUpperInvariant();

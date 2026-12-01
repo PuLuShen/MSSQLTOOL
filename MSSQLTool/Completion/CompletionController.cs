@@ -32,7 +32,28 @@ namespace MSSQLTool.Completion
         private int cachedCaretOffset;
         private Microsoft.VisualStudio.Text.ITextSnapshot cachedSnapshot;
         private string sessionLocalKey;
-        private List<DatabaseObjectMetadata> sessionLocalObjects;
+        private readonly Dictionary<string, SessionScope> sessionScopes = new Dictionary<string, SessionScope>();
+        private string scopeDocument;
+        private SqlCompletionAnalyzer.ConditionalBranches scopeBranches;
+        private SessionScope sessionScope = SessionScope.Empty;
+
+        /// <summary>
+        /// The two things the text above the caret statement contributes: #temp/#table variables
+        /// (session scoped, so they are collected from the start of the script) and @variables
+        /// (batch scoped, so only the text after the last GO line counts).  One cached scan answers
+        /// both; the key changes only when the prefix does.
+        /// </summary>
+        private sealed class SessionScope
+        {
+            public static readonly SessionScope Empty = new SessionScope
+            {
+                Locals = new List<DatabaseObjectMetadata>(),
+                Variables = new List<DeclaredVariableInfo>()
+            };
+
+            public List<DatabaseObjectMetadata> Locals;
+            public List<DeclaredVariableInfo> Variables;
+        }
         private int currentVersionNumber = -1;
         private readonly Dictionary<string, List<CompletionItem>> prefixCache =
             new Dictionary<string, List<CompletionItem>>(StringComparer.OrdinalIgnoreCase);
@@ -58,6 +79,8 @@ namespace MSSQLTool.Completion
         private int currentDocLastColumn = -1;
         private string currentDocumentText;
         private readonly List<TextSpan> snippetStops = new List<TextSpan>();
+        private readonly List<Microsoft.VisualStudio.Text.ITrackingSpan> trackedSnippetStops =
+            new List<Microsoft.VisualStudio.Text.ITrackingSpan>();
         private int snippetStopIndex = -1;
 
         public CompletionController(IVsTextView textView)
@@ -70,7 +93,11 @@ namespace MSSQLTool.Completion
                 if (trackedBuffer != null) trackedBuffer.Changed += OnBufferChanged;
             }
             presenter.CommitRequested += () => CommitCurrent();
-            presenter.DismissRequested += () => Dismiss("popup request");
+            presenter.DismissRequested += () =>
+            {
+                RecordSkipped(presenter.FirstItem);
+                Dismiss("popup request");
+            };
             sessionMonitor = new System.Windows.Forms.Timer { Interval = 200 };
             sessionMonitor.Tick += (_, __) =>
             {
@@ -108,6 +135,8 @@ namespace MSSQLTool.Completion
                 layoutView = wpfView;
                 layoutChanged = (_, __) => { if (presenter.IsVisible) presenter.Reposition(textView); };
                 layoutView.LayoutChanged += layoutChanged;
+                layoutView.GotAggregateFocus += OnEditorGotFocus;
+                layoutView.LostAggregateFocus += OnEditorLostFocus;
             }
 
             // A background refresh (schema change, signature check, prefetch) must reach an open
@@ -117,6 +146,12 @@ namespace MSSQLTool.Completion
         }
 
         public event Action BeforePopupShown;
+
+        private void OnEditorGotFocus(object sender, EventArgs e)
+            => CompletionTrace.Focus("editor.aggregate.got", layoutView);
+
+        private void OnEditorLostFocus(object sender, EventArgs e)
+            => CompletionTrace.Focus("editor.aggregate.lost", layoutView);
 
         private Action<MetadataSnapshotChange> onSnapshotPublished;
 
@@ -142,7 +177,7 @@ namespace MSSQLTool.Completion
             {
                 if (change == null || change.Snapshot == null) return;
                 CompletionContext context = cachedContext;
-                if (context == null || ReferenceEquals(cachedMetadata, change.Snapshot)) return;
+                if (context == null || !ReferenceEquals(currentContext, context) || ReferenceEquals(cachedMetadata, change.Snapshot)) return;
                 if (!SqlMetadataCache.TryGetConnectionKey(ScriptFactoryAccess.GetCurrentConnectionInfo(), out string key)) return;
                 if (!string.Equals(key, change.Key, StringComparison.OrdinalIgnoreCase)) return;
 
@@ -157,21 +192,29 @@ namespace MSSQLTool.Completion
                     return;
                 }
 
-                List<CompletionItem> candidates = SqlCompletionAnalyzer.BuildCandidates(context, change.Snapshot);
+                List<CompletionItem> candidates = SqlLanguageService.Instance.Complete(context, change.Snapshot);
                 if (candidates == null) return;
 
                 cachedCandidates = candidates;
                 cachedMetadata = change.Snapshot;
                 prefixCache.Clear();
-                List<CompletionItem> items = SqlCompletionAnalyzer.FilterCandidates(candidates, context.Prefix);
+                List<CompletionItem> items = SqlCompletionAnalyzer.FilterCandidates(candidates, context.Prefix, context.IsExplicitRequest);
+                ScriptFactoryAccess.ConnectionInfo refreshedConnection = ScriptFactoryAccess.GetCurrentConnectionInfo();
+                PublishDebugSnapshot(CompletionDebugOrigin.Refresh, context, candidates, items, change.Snapshot, null,
+                    0, context.CaretLine, context.CaretColumn, currentDocumentText == null ? 0 : currentDocumentText.Length,
+                    currentDocLastLine, currentDocLastColumn, currentVersionNumber,
+                    refreshedConnection == null ? string.Empty : refreshedConnection.DisplayName,
+                    context.IsExplicitRequest);
                 if (items.Count == 0) return;
 
                 uiContext.Post(_ =>
                 {
                     try
                     {
-                        if (!presenter.IsVisible || !ReferenceEquals(cachedContext, context) || !IsCaretCurrent()) return;
+                        if (!presenter.IsVisible || !ReferenceEquals(cachedContext, context)
+                            || !ReferenceEquals(currentContext, context) || !IsCurrentSnapshot()) return;
                         presenter.Show(textView, items, change.Snapshot, context);
+                        LogPopupLatency(context, "metadata-refresh");
                     }
                     catch (Exception ex)
                     {
@@ -190,19 +233,20 @@ namespace MSSQLTool.Completion
 
         public bool IsVisible => presenter.IsVisible;
 
-        public void Request(bool explicitRequest)
+        public void Request(bool explicitRequest, bool backspace = false)
         {
             try
             {
-                RequestCore(explicitRequest);
+                RequestCore(explicitRequest, backspace);
             }
             finally
             {
             }
         }
 
-        private void RequestCore(bool explicitRequest)
+        private void RequestCore(bool explicitRequest, bool backspace)
         {
+            long startedAt = Stopwatch.GetTimestamp();
             var settings = SettingsManager.GetSqlCompletionSettings();
             requestCancellation?.Cancel();
             requestCancellation?.Dispose();
@@ -221,6 +265,11 @@ namespace MSSQLTool.Completion
             // new statement, a new connection) falls through to the full analysis.
             if (!explicitRequest && TryServeFromSnapshotCache(false))
             {
+                if (currentContext != null)
+                {
+                    currentContext.RequestStartedAt = startedAt;
+                    LogPopupLatency(currentContext, "cached");
+                }
                 if (RuntimeLog.Enabled) RuntimeLog.Write("REQUEST", "served from the cached candidate list (one keystroke)");
                 return;
             }
@@ -234,10 +283,6 @@ namespace MSSQLTool.Completion
             if (!TryReadDocument(out text, out line, out column, out int docLastLine, out int docLastColumn)) return;
             currentDocLastLine = docLastLine;
             currentDocLastColumn = docLastColumn;
-            int caretOffset = GetOffset(text, line, column);
-            SqlStatementWindow window = SqlStatementWindow.Find(text, caretOffset);
-            string beforeCaret = window.BeforeCaret;
-            string afterCaret = window.AfterCaret;
             currentLine = line;
             currentColumn = column;
             currentDocumentText = text;
@@ -249,7 +294,29 @@ namespace MSSQLTool.Completion
             if (connection != null && SqlMetadataCache.TryGetCached(connection, out MetadataSnapshot cachedMeta)
                 && cachedMeta.CompatibilityLevel > 0)
                 compatibilityLevel = cachedMeta.CompatibilityLevel;
-            var requestMarker = new CompletionContext { IsExplicitRequest = explicitRequest, MetadataScope = metadataScope };
+            var requestMarker = new CompletionContext { IsExplicitRequest = explicitRequest, MetadataScope = metadataScope, RequestStartedAt = startedAt };
+            currentContext = requestMarker;
+            int version = currentVersionNumber;
+            _ = Task.Run(() =>
+            {
+                if (token.IsCancellationRequested || !ReferenceEquals(currentContext, requestMarker))
+                    return Task.CompletedTask;
+                return ScanAndShowAsync(requestMarker, text, line, column, docLastLine, docLastColumn, version,
+                    connection, compatibilityLevel, token, explicitRequest, backspace, settings);
+            }, token);
+        }
+
+        private Task ScanAndShowAsync(CompletionContext requestMarker, string text, int line, int column,
+            int docLastLine, int docLastColumn, int version, ScriptFactoryAccess.ConnectionInfo connection,
+            int compatibilityLevel, CancellationToken token, bool explicitRequest, bool backspace,
+            SettingsManager.SqlCompletionSettings settings)
+        {
+            int caretOffset = GetOffset(text, line, column);
+            SqlStatementWindow window = SqlStatementWindow.Find(text, caretOffset);
+            if (token.IsCancellationRequested) return Task.CompletedTask;
+            string beforeCaret = window.BeforeCaret;
+            string afterCaret = window.AfterCaret;
+            string metadataScope = requestMarker.MetadataScope;
             if (RuntimeLog.Enabled)
                 RuntimeLog.Write("REQUEST", "trigger=" + (explicitRequest ? "explicit" : "typing")
                     + " caret=" + line + ":" + column + " docLength=" + text.Length
@@ -259,7 +326,6 @@ namespace MSSQLTool.Completion
                     + " scope='" + metadataScope + "' compatibility=" + compatibilityLevel
                     + " settings{mode=" + settings.completionCommitKey + " delay=" + settings.delayMilliseconds
                     + " maxItems=" + settings.maximumItems + " details=" + settings.showObjectDetails + "}");
-            currentContext = requestMarker;
             if (CompletionTrace.DetailEnabled)
             {
                 // Detailed autocomplete: the raw context the keystroke arrived with — the statement
@@ -267,7 +333,7 @@ namespace MSSQLTool.Completion
                 CompletionTrace.Detail("context trigger=" + (explicitRequest ? "explicit" : "typing")
                     + " caret=" + line + ":" + column + " offset=" + caretOffset
                     + " documentLength=" + text.Length + " documentEnd=" + docLastLine + ":" + docLastColumn
-                    + " version=" + currentVersionNumber
+                    + " version=" + version
                     + " statementStart=" + window.Start + " statementCaretColumn=" + window.CaretColumn
                     + " charBefore=" + CompletionTrace.Quote(beforeCaret.Length == 0 ? string.Empty : beforeCaret[beforeCaret.Length - 1].ToString())
                     + " connection=" + CompletionTrace.Quote(connection?.DisplayName ?? string.Empty)
@@ -277,10 +343,20 @@ namespace MSSQLTool.Completion
                     + " maxItems=" + settings.maximumItems + " details=" + settings.showObjectDetails
                     + " columnPicker=" + settings.enableColumnPicker + "}");
                 CompletionTrace.Detail("context statement=" + CompletionTrace.Quote(
-                    CompletionTrace.Snippet(beforeCaret + "|" + afterCaret, 600)));
+                    CompletionTrace.Snippet(LogRedaction.RedactSql(beforeCaret + "|" + afterCaret), 600)));
             }
-            _ = LoadAndShowAsync(requestMarker, text, window.Start, beforeCaret, line, column, window.CaretColumn,
-                afterCaret, caretOffset, connection, compatibilityLevel, token, explicitRequest, settings.delayMilliseconds);
+            return LoadAndShowAsync(requestMarker, text, window.Start, window.BatchStart, beforeCaret, line, column, window.CaretColumn,
+                afterCaret, caretOffset, connection, compatibilityLevel, token, explicitRequest,
+                TriggerDelay(beforeCaret, settings.delayMilliseconds, backspace));
+        }
+
+        internal static int TriggerDelay(string beforeCaret, int delay, bool backspace)
+        {
+            if (backspace) return Math.Min(50, delay);
+            string text = beforeCaret ?? string.Empty;
+            if (text.Length == 0 || ".@#(,)".IndexOf(text[text.Length - 1]) >= 0) return 0;
+            string trimmed = text.TrimEnd();
+            return SqlCaretPositionResolver.IsSlotOpeningKeyword(TailWord(trimmed, trimmed.Length)) ? 0 : delay;
         }
 
         /// <summary>
@@ -300,6 +376,25 @@ namespace MSSQLTool.Completion
             => char.IsLetterOrDigit(value) || value == '_' || value == '@' || value == '#' || value == '$';
 
         /// <summary>
+        /// Deleting the only typed character leaves no trailing word for the normal fast-path
+        /// detector to find. It is nevertheless a safe cache edit when the snapshot advanced by
+        /// exactly that deletion and the caret returned to the cached replacement start. Serving
+        /// it immediately also clears the popup's old match accent.
+        /// </summary>
+        internal static bool CanServeDeletedEntirePrefix(string prefix, string cachedPrefix,
+            CompletionContextKind kind, object cachedSnapshot, object currentSnapshot,
+            int cachedOffset, int currentOffset, int replacementStartColumn, int currentColumn)
+            => string.IsNullOrEmpty(prefix)
+                && !string.IsNullOrEmpty(cachedPrefix)
+                && cachedPrefix.Length == 1
+                && kind != CompletionContextKind.General
+                && cachedSnapshot != null
+                && currentSnapshot != null
+                && !ReferenceEquals(cachedSnapshot, currentSnapshot)
+                && currentOffset == cachedOffset - 1
+                && currentColumn == replacementStartColumn;
+
+        /// <summary>
         /// Serves a keystroke that only extends (or shortens) the current word from the cached
         /// candidate list.  Validity is decided from the snapshot version and the edit ranges, so no
         /// document text has to be copied on the fast path.
@@ -310,6 +405,9 @@ namespace MSSQLTool.Completion
             CompletionContext context = cachedContext;
             MetadataSnapshot metadata = cachedMetadata;
             if (candidates == null || context == null || metadata == null) return false;
+            if (context.Kind == CompletionContextKind.ClauseContinuation) return false;
+            if (context.SnippetRevision != SnippetService.Revision
+                || context.SnippetsEnabled != SettingsManager.GetSnippetSettings().useSnippets) return false;
             if (!SqlEditorServices.TryGetSnapshot(textView, out Microsoft.VisualStudio.Text.ITextSnapshot snapshot)) return false;
             if (textView.GetCaretPos(out int line, out int column) != VSConstants.S_OK) return false;
 
@@ -318,15 +416,23 @@ namespace MSSQLTool.Completion
 
             int start = caretOffset;
             while (start > 0 && IsWordChar(snapshot[start - 1])) start--;
-            if (start == caretOffset) return false;
-
             string prefix = snapshot.GetText(start, caretOffset - start);
-            if (prefix.Length == 0 || prefix.Length > 64) return false;
+            bool deletedEntirePrefix = CanServeDeletedEntirePrefix(
+                prefix, context.Prefix, context.Kind, cachedSnapshot, snapshot,
+                cachedCaretOffset, caretOffset, context.ReplacementStartColumn, column);
+            if (prefix.Length == 0 && !deletedEntirePrefix) return false;
+            if (prefix.Length > 64
+                || (prefix.Length == 1 && context.Kind == CompletionContextKind.General && prefix[0] != '@')) return false;
 
             ScriptFactoryAccess.ConnectionInfo connection = ScriptFactoryAccess.GetCurrentConnectionInfo();
             string scope = connection == null ? string.Empty : connection.ServerName + "|" + connection.Database;
             if (!string.Equals(context.MetadataScope ?? string.Empty, scope ?? string.Empty, StringComparison.OrdinalIgnoreCase)) return false;
 
+            CompletionItem previousFirst = presenter.IsVisible ? presenter.FirstItem : null;
+            if (previousFirst != null && prefix.Length > (context.Prefix?.Length ?? 0)
+                && prefix.StartsWith(context.Prefix ?? string.Empty, StringComparison.OrdinalIgnoreCase)
+                && SqlCompletionAnalyzer.MatchItem(previousFirst, prefix.TrimStart('@'), false) < 0)
+                RecordSkipped(previousFirst, verifiedWordEdit: true);
             List<CompletionItem> items = GetFiltered(candidates, prefix);
             // The list predates the last letter, and a snippet is only known once its whole prefix
             // is typed: completing "SSF" here must re-analyze, or the row Ctrl+Space shows stays
@@ -334,10 +440,20 @@ namespace MSSQLTool.Completion
             if (SqlCompletionAnalyzer.NeedsSnippetReanalysis(prefix, context.SnippetsEnabled, items,
                     SnippetService.GetAllSnippets()))
                 return false;
+            // Same reason for a clause keyword: "FRO" is a word inside the SELECT list, while the
+            // final M makes "FROM" the clause header of an empty source slot.  The cached list was
+            // built for the first position, so filtering it down would keep showing only "FROM".
+            if (SqlCaretPositionResolver.IsSlotOpeningKeyword(prefix)
+                || System.Text.RegularExpressions.Regex.IsMatch(prefix, @"^(?:OFFSET|FETCH|ROW|ROWS|RANGE|OVER|WINDOW|JSON|XML)$",
+                    System.Text.RegularExpressions.RegexOptions.IgnoreCase))
+                return false;
             if (items.Count == 0) return false;
 
             context.Prefix = prefix;
             context.ReplacementStartColumn = Math.Max(0, column - prefix.Length);
+            // The cached position was read before this letter existed.  Everything shown now replaces
+            // the typed word, so no inserted item needs a separator of its own.
+            context.InsertNeedsLeadingSpace = false;
             context.CaretLine = line;
             context.CaretColumn = column;
             context.IsExplicitRequest = explicitRequest;
@@ -355,6 +471,12 @@ namespace MSSQLTool.Completion
                     CompletionTrace.Detail("structured source=cache caret=" + line + ":" + column
                         + " offset=" + caretOffset + " " + CompletionTrace.Describe(context));
                 presenter.Show(textView, items, metadata, context);
+                PublishDebugSnapshot(CompletionDebugOrigin.Cache, context, candidates, items, metadata, null,
+                    0, line, column, snapshot.Length, snapshot.LineCount - 1,
+                    snapshot.GetLineFromLineNumber(Math.Max(0, snapshot.LineCount - 1)).Length,
+                    snapshot.Version.VersionNumber,
+                    connection == null ? string.Empty : connection.DisplayName,
+                    explicitRequest);
                 return true;
             }
             catch (Exception ex)
@@ -411,34 +533,54 @@ namespace MSSQLTool.Completion
             List<CompletionItem> cached;
             if (prefixCache.TryGetValue(prefix, out cached)) return cached;
 
-            List<CompletionItem> items = SqlCompletionAnalyzer.FilterCandidates(candidates, prefix);
+            List<CompletionItem> items = SqlCompletionAnalyzer.FilterCandidates(candidates, prefix, false);
             if (prefixCache.Count > 64) prefixCache.Clear();
             prefixCache[prefix] = items;
             return items;
         }
 
         /// <summary>
-        /// Temp tables declared before the current statement.  The prefix hash changes only when
-        /// an edit touches the prefix, so typing inside the current statement reuses the list
-        /// instead of re-running the temp-table regexes on every keystroke.
+        /// What the text above the caret statement declares: temp tables (session scoped) and
+        /// @variables (batch scoped).  The prefix hash changes only when an edit touches the prefix,
+        /// so typing inside the current statement reuses the scan instead of re-running the
+        /// temp-table and DECLARE regexes on every keystroke.
         /// </summary>
-        private List<DatabaseObjectMetadata> GetSessionLocalObjects(string text, int statementStart, string scope)
+        private SessionScope GetSessionScope(string text, int batchStart, int statementStart, string scope)
         {
             if (string.IsNullOrEmpty(text) || statementStart <= 0)
             {
-                lock (sessionLocalGate) { sessionLocalKey = null; sessionLocalObjects = null; }
-                return null;
+                lock (sessionLocalGate) { sessionLocalKey = null; sessionScope = SessionScope.Empty; }
+                return SessionScope.Empty;
             }
+            int batch = Math.Max(0, Math.Min(batchStart, statementStart));
             int hash = SqlStatementWindow.HashRange(text, 0, statementStart);
-            string key = (scope ?? string.Empty) + "|" + statementStart + "|" + hash;
+            string key = (scope ?? string.Empty) + "|" + batch + "|" + statementStart + "|" + hash;
             lock (sessionLocalGate)
             {
-                if (string.Equals(key, sessionLocalKey, StringComparison.Ordinal)) return sessionLocalObjects;
+                if (string.Equals(key, sessionLocalKey, StringComparison.Ordinal)) return sessionScope;
+                if (sessionScopes.TryGetValue(key, out sessionScope))
+                {
+                    sessionLocalKey = key;
+                    return sessionScope;
+                }
+                if (!ReferenceEquals(scopeDocument, text))
+                {
+                    scopeDocument = text;
+                    scopeBranches = SqlCompletionAnalyzer.FindConditionalBranches(text);
+                }
                 List<DatabaseObjectMetadata> locals = SqlCompletionAnalyzer.CollectSessionLocalObjects(
-                    text.Substring(0, Math.Min(statementStart, text.Length)));
-                sessionLocalObjects = locals;
+                    text.Substring(0, Math.Min(statementStart, text.Length)), batch, scopeBranches, statementStart);
+                // DECLARE is batch scoped: the statement window starts at the statement that holds
+                // the caret, so "DECLARE @x INT" on an earlier line is only reachable through the
+                // batch prefix (last GO up to this statement).
+                List<DeclaredVariableInfo> variables = batch < statementStart
+                    ? SqlCompletionAnalyzer.CollectDeclaredVariables(text.Substring(batch, statementStart - batch))
+                    : new List<DeclaredVariableInfo>();
+                sessionScope = new SessionScope { Locals = locals, Variables = variables };
                 sessionLocalKey = key;
-                return locals;
+                if (sessionScopes.Count >= 32) sessionScopes.Clear();
+                sessionScopes[key] = sessionScope;
+                return sessionScope;
             }
         }
 
@@ -449,21 +591,29 @@ namespace MSSQLTool.Completion
         /// changed temp table or connection can never hit a stale context.
         /// </summary>
         private CompletionContext AnalyzeWithStatementCache(CompletionContext requestMarker, string beforeCaret,
-            int analysisColumn, string afterCaret, string documentText, int statementStart, int compatibilityLevel)
+            int analysisColumn, string afterCaret, string documentText, int statementStart, int batchStart, int compatibilityLevel)
         {
-            List<DatabaseObjectMetadata> sessionLocals = GetSessionLocalObjects(documentText, statementStart, requestMarker.MetadataScope);
+            SessionScope session = GetSessionScope(documentText, batchStart, statementStart, requestMarker.MetadataScope);
+            int snippetRevision = SnippetService.Revision;
+            bool snippetsEnabled = SettingsManager.GetSnippetSettings().useSnippets;
             string key = (requestMarker.MetadataScope ?? string.Empty) + "|" + (sessionLocalKey ?? (statementStart + "|0"))
-                + "|" + compatibilityLevel + "|" + analysisColumn
+                + "|" + compatibilityLevel + "|" + analysisColumn + "|" + snippetRevision + "|" + snippetsEnabled
                 + "|" + (beforeCaret ?? string.Empty).Length + ":" + SqlStatementWindow.HashRange(beforeCaret, 0, (beforeCaret ?? string.Empty).Length)
                 + "|" + (afterCaret ?? string.Empty).Length + ":" + SqlStatementWindow.HashRange(afterCaret, 0, (afterCaret ?? string.Empty).Length);
             lock (analysisCacheGate)
             {
                 CompletionContext cached;
-                if (analysisCache.TryGetValue(key, out cached)) return cached;
+                if (analysisCache.TryGetValue(key, out cached))
+                {
+                    cached.AnalysisCacheHit = true;
+                    return cached;
+                }
             }
 
-            CompletionContext context = SqlCompletionAnalyzer.Analyze(beforeCaret, analysisColumn, afterCaret, sessionLocals, compatibilityLevel);
+            CompletionContext context = SqlCompletionAnalyzer.Analyze(beforeCaret, analysisColumn, afterCaret, session.Locals, compatibilityLevel, session.Variables);
             if (context == null) return null;
+            context.SnippetRevision = snippetRevision;
+            context.AnalysisCacheHit = false;
             lock (analysisCacheGate)
             {
                 if (!analysisCache.ContainsKey(key))
@@ -479,7 +629,7 @@ namespace MSSQLTool.Completion
 
 
         private async Task LoadAndShowAsync(CompletionContext requestMarker, string documentText, int statementStart,
-            string beforeCaret, int caretLine, int caretColumn, int analysisColumn, string afterCaret,
+            int batchStart, string beforeCaret, int caretLine, int caretColumn, int analysisColumn, string afterCaret,
             int documentCaretOffset, ScriptFactoryAccess.ConnectionInfo connection, int compatibilityLevel,
             CancellationToken token, bool explicitRequest, int delayMilliseconds)
         {
@@ -500,7 +650,7 @@ namespace MSSQLTool.Completion
 
                     var analysisWatch = Stopwatch.StartNew();
                     context = await Task.Run(() => AnalyzeWithStatementCache(requestMarker, beforeCaret, analysisColumn,
-                        afterCaret, documentText, statementStart, compatibilityLevel), token).ConfigureAwait(false);
+                        afterCaret, documentText, statementStart, batchStart, compatibilityLevel), token).ConfigureAwait(false);
                     analysisMilliseconds = analysisWatch.ElapsedMilliseconds;
                 }
                 finally
@@ -508,6 +658,7 @@ namespace MSSQLTool.Completion
                     analysisGate.Release();
                 }
                 context.IsExplicitRequest = explicitRequest;
+                context.RequestStartedAt = requestMarker.RequestStartedAt;
                 context.MetadataScope = requestMarker.MetadataScope;
                 context.CaretLine = caretLine;
                 context.CaretColumn = caretColumn;
@@ -516,6 +667,7 @@ namespace MSSQLTool.Completion
                     // Detailed autocomplete: caret and the structured data the analyzer produced.
                     CompletionTrace.Detail("caret line=" + caretLine + " column=" + caretColumn
                         + " offset=" + documentCaretOffset + " statementStart=" + statementStart
+                        + " batchStart=" + batchStart
                         + " analysisColumn=" + analysisColumn
                         + " replacementStartColumn=" + context.ReplacementStartColumn
                         + " documentEnd=" + currentDocLastLine + ":" + currentDocLastColumn
@@ -530,8 +682,15 @@ namespace MSSQLTool.Completion
                 token.ThrowIfCancellationRequested();
                 if (!ReferenceEquals(Interlocked.CompareExchange(ref currentContext, context, requestMarker), requestMarker)) return;
 
-                if (context.Suppress || (!explicitRequest && context.Kind == CompletionContextKind.General && string.IsNullOrEmpty(context.Prefix)))
+                if (context.Suppress || (!explicitRequest && context.Kind == CompletionContextKind.General
+                    && (string.IsNullOrEmpty(context.Prefix) || (context.Prefix.Length == 1 && context.Prefix[0] != '@'))))
                 {
+                    if (context.Suppress)
+                        PublishDebugSnapshot(CompletionDebugOrigin.Suppressed, context, null, null, null,
+                            LocalizationManager.T("the request was suppressed before any candidate was built"),
+                            analysisMilliseconds, caretLine, caretColumn, documentText == null ? 0 : documentText.Length,
+                            currentDocLastLine, currentDocLastColumn, currentVersionNumber,
+                            connection == null ? string.Empty : connection.DisplayName, explicitRequest);
                     PostDismiss(context, token);
                     return;
                 }
@@ -546,17 +705,26 @@ namespace MSSQLTool.Completion
                     // A cold cache used to leave the popup blank for the whole catalog read (more
                     // than six seconds on a large database).  The frame keeps the keystroke
                     // responsive and the publication replaces it without another key.
-                    _ = ShowLoadingFrameAsync(context, connection, token);
                     cachedContext = context;
                     cachedCandidates = null;
                     cachedMetadata = null;
                     prefixCache.Clear();
+                    var localItems = SqlCompletionAnalyzer.BuildLocalPreview(context);
+                    if (localItems.Count > 0)
+                        PostItems(context, localItems, MetadataSnapshot.Empty, token);
+                    else
+                        _ = ShowLoadingFrameAsync(context, connection, token);
                 }
 
                 MetadataSnapshot metadata = await SqlMetadataCache.GetAsync(connection, token, MetadataWaitTimeout).ConfigureAwait(false);
                 if (metadata == null)
                 {
                     // Still loading: the frame stays up and OnSnapshotPublished fills it in.
+                    PublishDebugSnapshot(CompletionDebugOrigin.Popup, context, null, null, null,
+                        LocalizationManager.T("metadata is still loading; the list will be filled in when the snapshot is published"),
+                        requestWatch.ElapsedMilliseconds, caretLine, caretColumn, documentText == null ? 0 : documentText.Length,
+                        currentDocLastLine, currentDocLastColumn, currentVersionNumber,
+                        connection == null ? string.Empty : connection.DisplayName, explicitRequest);
                     return;
                 }
                 var referencedWatch = Stopwatch.StartNew();
@@ -566,22 +734,31 @@ namespace MSSQLTool.Completion
                     RuntimeLog.Perf("SCOPE", "referenced databases + synonym columns: databases=" + metadata.Databases.Count
                         + " objects=" + metadata.Objects.Count, referencedWatch.ElapsedMilliseconds);
                 token.ThrowIfCancellationRequested();
-                List<CompletionItem> candidates = SqlCompletionAnalyzer.BuildCandidates(context, metadata);
+                List<CompletionItem> candidates = SqlLanguageService.Instance.Complete(context, metadata);
                 cachedCandidates = candidates;
                 cachedContext = context;
                 cachedMetadata = metadata;
                 prefixCache.Clear();
                 cachedCaretOffset = documentCaretOffset;
-                List<CompletionItem> visible = SqlCompletionAnalyzer.FilterCandidates(candidates, context.Prefix);
+                List<CompletionItem> visible = SqlLanguageService.Instance.Filter(candidates, context.Prefix, explicitRequest);
                 if (RuntimeLog.Enabled)
                     RuntimeLog.Perf("RESULT", "candidates=" + candidates.Count + " visible=" + visible.Count
                         + " objects=" + metadata.Objects.Count + " databases=" + metadata.Databases.Count
                         + " errors='" + (metadata.ErrorMessage ?? string.Empty) + "'", requestWatch.ElapsedMilliseconds);
+                // Debug panel: what the popup is about to show, with the parse result and the
+                // snapshot it was built from.
+                PublishDebugSnapshot(CompletionDebugOrigin.Popup, context, candidates, visible, metadata, null,
+                    requestWatch.ElapsedMilliseconds, caretLine, caretColumn, documentText == null ? 0 : documentText.Length,
+                    currentDocLastLine, currentDocLastColumn, currentVersionNumber,
+                    connection == null ? string.Empty : connection.DisplayName, explicitRequest);
 
                 // Nothing matched: most often the snapshot predates a column that was added from
                 // another window.  Refresh just the objects this statement names, so the next
-                // keystroke can offer them without a whole-database reload.
-                if (visible.Count == 0 && !context.Suppress && connection != null)
+                // keystroke can offer them without a whole-database reload.  A typed '@' only asks
+                // the variable namespace, which the catalog cannot add to: no refresh for it.
+                bool variablePrefix = !string.IsNullOrEmpty(context.Prefix) && context.Prefix[0] == '@';
+                if (visible.Count == 0 && connection != null && !variablePrefix
+                    && context.Kind == CompletionContextKind.Member && string.IsNullOrEmpty(context.Prefix))
                     SqlMetadataCache.RefreshObjectsOnMiss(connection, MissRefreshTargets(context));
 
                 PostItems(context, visible, metadata, token);
@@ -597,7 +774,8 @@ namespace MSSQLTool.Completion
             {
                 FeatureDiagnostics.Report("SQL Completion", "Completion request failed", ex);
                 var failed = new MetadataSnapshot { ErrorMessage = ex.Message };
-                PostItems(context, SqlCompletionAnalyzer.BuildItems(context, MetadataSnapshot.Empty), failed, token);
+                PostItems(context, SqlCompletionAnalyzer.FilterCandidates(
+                    SqlCompletionAnalyzer.BuildCandidates(context, MetadataSnapshot.Empty), context.Prefix, explicitRequest), failed, token);
             }
         }
 
@@ -776,15 +954,38 @@ namespace MSSQLTool.Completion
             return merged;
         }
 
+        /// <summary>
+        /// Hands one request to the completion debug panel.  Called from the per-keystroke paths, so
+        /// the first thing it does is the subscriber check: with the panel closed a keystroke pays
+        /// one locked integer read and nothing else.
+        /// </summary>
+        private static void PublishDebugSnapshot(CompletionDebugOrigin origin, CompletionContext context,
+            IReadOnlyList<CompletionItem> candidates, IReadOnlyList<CompletionItem> visible, MetadataSnapshot metadata,
+            string note, long elapsedMilliseconds, int caretLine, int caretColumn, int documentLength,
+            int documentLastLine, int documentLastColumn, int documentVersion, string connectionName, bool explicitRequest)
+        {
+            if (!CompletionDebugStore.HasSubscribers) return;
+            try
+            {
+                CompletionDebugReport report = CompletionDebugReport.Create(origin, context, candidates, visible, metadata,
+                    note, elapsedMilliseconds, caretLine, caretColumn, documentLength, documentLastLine,
+                    documentLastColumn, documentVersion, connectionName, explicitRequest);
+                CompletionDebugStore.Publish(report);
+            }
+            catch (Exception ex)
+            {
+                CompletionTrace.Failure("the debug snapshot could not be published", ex);
+            }
+        }
+
         /// <summary>Objects whose columns the current statement reads, used to refresh a snapshot that
         /// answered a completion request with nothing.</summary>
         private static IEnumerable<string> MissRefreshTargets(CompletionContext context)
         {
             if (context == null) yield break;
-            if (!string.IsNullOrWhiteSpace(context.TargetObject)) yield return context.TargetObject;
-            if (context.Aliases == null) yield break;
-            foreach (string source in context.Aliases.Values)
-                if (!string.IsNullOrWhiteSpace(source)) yield return source;
+            if (!string.IsNullOrWhiteSpace(context.Qualifier)
+                && context.Aliases.TryGetValue(context.Qualifier, out string source))
+                yield return source;
         }
 
         internal static DatabaseObjectMetadata CloneObject(DatabaseObjectMetadata source, bool external)
@@ -793,6 +994,7 @@ namespace MSSQLTool.Completion
             {
                 Server = source.Server, Database = source.Database, Schema = source.Schema, Name = source.Name,
                 Kind = source.Kind, IsSystem = source.IsSystem, IsTableValuedFunction = source.IsTableValuedFunction,
+                HasTrigger = source.HasTrigger,
                 IsExternal = external || source.IsExternal, SynonymBaseObjectName = source.SynonymBaseObjectName,
                 Definition = source.Definition, Description = source.Description, EstimatedRowCount = source.EstimatedRowCount
             };
@@ -873,6 +1075,7 @@ namespace MSSQLTool.Completion
                         if (!presenter.IsVisible)
                             BeforePopupShown?.Invoke();
                         presenter.Show(textView, items, metadata, context);
+                        LogPopupLatency(context, ReferenceEquals(metadata, MetadataSnapshot.Empty) ? "local-or-offline" : "full");
                     }
                 }
                 catch (Exception ex)
@@ -890,11 +1093,24 @@ namespace MSSQLTool.Completion
             Request(true);
         }
 
+        private static void LogPopupLatency(CompletionContext context, string phase)
+        {
+            if (!RuntimeLog.Enabled || context.RequestStartedAt == 0) return;
+            long elapsed = (long)((Stopwatch.GetTimestamp() - context.RequestStartedAt) * 1000.0 / Stopwatch.Frequency);
+            RuntimeLog.Perf("COMPLETION_POPUP", "phase=" + phase + " kind=" + context.Kind
+                + " trigger=" + (context.IsExplicitRequest ? "explicit" : "typing"), elapsed);
+        }
+
         public bool HandleNavigation(uint commandId) => presenter.HandleNavigation(commandId);
 
-        public bool TryCommit()
+        public bool TryCommit(bool enter = false)
         {
             if (!presenter.IsVisible || presenter.SelectedItem == null) return false;
+            if (enter && !presenter.HasUserNavigated && currentContext?.IsExplicitRequest != true)
+            {
+                Dismiss("enter without explicit selection");
+                return false;
+            }
             return CommitCurrent();
         }
 
@@ -904,7 +1120,11 @@ namespace MSSQLTool.Completion
             if (!presenter.IsVisible || item == null) return false;
             bool shouldCommit = ShouldCommitOnCharacter(item, value);
             if (!shouldCommit) return false;
-            return CommitCurrent();
+            if (!presenter.HasUserNavigated && currentContext?.IsExplicitRequest != true
+                && (string.IsNullOrEmpty(currentContext?.Prefix)
+                    || SqlCompletionAnalyzer.MatchItem(item, currentContext.Prefix, false) != 60))
+                return false;
+            return CommitCurrent(value);
         }
 
         internal static bool ShouldCommitOnCharacter(CompletionItem item, char value)
@@ -923,6 +1143,16 @@ namespace MSSQLTool.Completion
             if (snippetStopIndex < 0) snippetStopIndex = 0;
             if (snippetStopIndex >= snippetStops.Count) { snippetStops.Clear(); snippetStopIndex = -1; return false; }
             TextSpan span = snippetStops[snippetStopIndex];
+            if (snippetStopIndex < trackedSnippetStops.Count && SqlEditorServices.TryGetSnapshot(textView, out var snapshot))
+            {
+                var tracked = trackedSnippetStops[snippetStopIndex].GetSpan(snapshot);
+                var startLine = tracked.Start.GetContainingLine();
+                var endLine = tracked.End.GetContainingLine();
+                span.iStartLine = startLine.LineNumber;
+                span.iStartIndex = tracked.Start.Position - startLine.Start.Position;
+                span.iEndLine = endLine.LineNumber;
+                span.iEndIndex = tracked.End.Position - endLine.Start.Position;
+            }
             textView.SetSelection(span.iStartLine, span.iStartIndex, span.iEndLine, span.iEndIndex);
             return true;
         }
@@ -933,23 +1163,44 @@ namespace MSSQLTool.Completion
             presenter.Hide(reason);
         }
 
-        private bool CommitCurrent()
+        private void RecordSkipped(CompletionItem item, bool verifiedWordEdit = false)
+        {
+            if (item == null || string.IsNullOrEmpty(currentContext?.Prefix) || (!verifiedWordEdit && !IsCurrentSnapshot())
+                || !SettingsManager.GetSqlCompletionSettings().preferRecentlyUsed) return;
+            try { CompletionUsageStore.Record(currentContext.MetadataScope, item, skipped: true); }
+            catch (Exception) { }
+            prefixCache.Clear();
+        }
+
+        private bool CommitCurrent(char? commitCharacter = null)
         {
             CompletionItem item = presenter.SelectedItem;
-            if (item == null || currentContext == null || !IsCurrentSnapshot()) { Dismiss("commit: stale context"); return false; }
+            if (item == null || currentContext == null || !presenter.IsShowingContext(currentContext)
+                || !IsCurrentSnapshot()) { Dismiss("commit: stale context"); return false; }
             List<CompletionItem> selectedItems = presenter.SelectedItems;
+            if (presenter.HasUserNavigated && !ReferenceEquals(item, presenter.FirstItem)
+                && !selectedItems.Contains(presenter.FirstItem))
+                RecordSkipped(presenter.FirstItem);
             bool insertMultipleColumns = selectedItems.Count > 1 && selectedItems.All(i => i.Kind == CompletionItemKind.Column);
             if (textView.GetBuffer(out IVsTextLines lines) != VSConstants.S_OK) return false;
             textView.GetCaretPos(out int line, out int column);
             int start = Math.Min(column, currentContext.ReplacementStartColumn);
             string insertText = GetCommitInsertText(item, selectedItems);
-            bool addFunctionParens = item.Kind == CompletionItemKind.Function && !insertMultipleColumns
+            insertText = AddInsertSeparator(currentContext, insertText, start, column);
+            if (commitCharacter == '(' && item.Kind == CompletionItemKind.Function)
+            {
+                if (insertText.EndsWith("()", StringComparison.Ordinal)) insertText = insertText.Substring(0, insertText.Length - 2);
+                else if (insertText.EndsWith("(", StringComparison.Ordinal)) insertText = insertText.Substring(0, insertText.Length - 1);
+            }
+            bool addFunctionParens = commitCharacter != '(' && item.Kind == CompletionItemKind.Function && !insertMultipleColumns
                 && !insertText.EndsWith("(", StringComparison.Ordinal);
             if (addFunctionParens) insertText += "()";
             SnippetVariableResult snippetResult = null;
             if (item.Kind == CompletionItemKind.Snippet)
             {
-                snippetResult = SnippetVariableProcessor.ProcessVariables(insertText, SettingsManager.GetSnippetSettings().cursorMarker);
+                var connection = ScriptFactoryAccess.GetCurrentConnectionInfo();
+                snippetResult = SnippetVariableProcessor.ProcessVariables(insertText, SettingsManager.GetSnippetSettings().cursorMarker,
+                    connection?.ServerName, connection?.Database, () => System.Windows.Clipboard.GetText());
                 insertText = snippetResult.ProcessedText;
             }
             IntPtr value = Marshal.StringToHGlobalUni(insertText);
@@ -961,11 +1212,19 @@ namespace MSSQLTool.Completion
                     edit.Complete();
                 }
                 snippetStops.Clear();
+                trackedSnippetStops.Clear();
                 snippetStopIndex = -1;
                 if (snippetResult != null && snippetResult.TabStops.Count > 0)
                 {
+                    SqlEditorServices.TryGetSnapshot(textView, out var snippetSnapshot);
                     foreach (SnippetTabStop stop in snippetResult.TabStops)
+                    {
                         snippetStops.Add(ToTextSpan(line, start, insertText, stop.Offset, stop.Length));
+                        if (snippetSnapshot != null)
+                            trackedSnippetStops.Add(snippetSnapshot.CreateTrackingSpan(
+                                snippetSnapshot.GetLineFromLineNumber(line).Start.Position + start + stop.Offset,
+                                stop.Length, Microsoft.VisualStudio.Text.SpanTrackingMode.EdgeInclusive));
+                    }
                     TryAdvanceSnippet(false);
                 }
                 else
@@ -981,7 +1240,7 @@ namespace MSSQLTool.Completion
             catch (Exception) { }
             if (CompletionTrace.DetailEnabled)
                 CompletionTrace.Detail("commit kind=" + item.Kind + " display=" + CompletionTrace.Quote(item.DisplayText)
-                    + " inserted=" + CompletionTrace.Quote(CompletionTrace.Snippet(insertText, 200))
+                    + " inserted=" + CompletionTrace.Quote(CompletionTrace.Snippet(LogRedaction.RedactSql(insertText), 200))
                     + " line=" + line + " range=" + start + ".." + column
                     + " selected=" + selectedItems.Count + " multiColumn=" + insertMultipleColumns);
             bool requestAfterSnippet = ShouldRequestCompletionAfterCommit(item);
@@ -991,6 +1250,23 @@ namespace MSSQLTool.Completion
             Dismiss("commit: " + item.DisplayText);
             if (requestAfterSnippet) Request(explicitSnippetContinuation);
             return true;
+        }
+
+        /// <summary>
+        /// "FROM|" already wrote the keyword, so the item that fills its slot starts at the caret and
+        /// must bring the separating blank itself; without it the commit produced "FROMdbo.Header".
+        /// Only that position sets the flag, and an item (or a snippet) that already starts with a
+        /// blank is left alone.
+        /// </summary>
+        internal static string AddInsertSeparator(CompletionContext context, string insertText, int start, int column)
+        {
+            if (context == null || !context.InsertNeedsLeadingSpace) return insertText;
+            if (string.IsNullOrEmpty(insertText) || char.IsWhiteSpace(insertText[0])) return insertText;
+            if (start != column) return insertText;
+            string document = context.DocumentText ?? string.Empty;
+            if (context.CaretOffset <= 0 || context.CaretOffset > document.Length) return insertText;
+            if (char.IsWhiteSpace(document[context.CaretOffset - 1])) return insertText;
+            return " " + insertText;
         }
 
         internal static string GetCommitInsertText(CompletionItem current, IReadOnlyCollection<CompletionItem> selected)
@@ -1010,6 +1286,7 @@ namespace MSSQLTool.Completion
             // what turns "insert the table" into a second step offering the ON keys, instead of
             // inserting a condition the user never asked for.
             return item.Kind == CompletionItemKind.Join
+                && (item.InsertText ?? string.Empty).IndexOf(" = ", StringComparison.Ordinal) < 0
                 && (item.InsertText ?? string.Empty).IndexOf(" ON ", StringComparison.OrdinalIgnoreCase) < 0;
         }
 
@@ -1062,7 +1339,8 @@ namespace MSSQLTool.Completion
             if (SqlEditorServices.TryGetSnapshot(textView, out Microsoft.VisualStudio.Text.ITextSnapshot snapshot))
             {
                 if (textView.GetCaretPos(out line, out column) != VSConstants.S_OK) return false;
-                text = snapshot.GetText();
+                text = snapshot.Version.VersionNumber == currentVersionNumber && currentDocumentText != null
+                    ? currentDocumentText : snapshot.GetText();
                 docLastLine = Math.Max(0, snapshot.LineCount - 1);
                 docLastColumn = snapshot.GetLineFromLineNumber(docLastLine).Length;
                 return true;
@@ -1095,7 +1373,12 @@ namespace MSSQLTool.Completion
             highlightOverlay?.Dispose();
             analysisGate.Dispose();
             if (trackedBuffer != null) { trackedBuffer.Changed -= OnBufferChanged; trackedBuffer = null; }
-            if (layoutView != null && layoutChanged != null) layoutView.LayoutChanged -= layoutChanged;
+            if (layoutView != null)
+            {
+                layoutView.LayoutChanged -= layoutChanged;
+                layoutView.GotAggregateFocus -= OnEditorGotFocus;
+                layoutView.LostAggregateFocus -= OnEditorLostFocus;
+            }
             diagnosticOverlay?.Dispose();
             editorHost.Dispose();
             presenter.Dispose();

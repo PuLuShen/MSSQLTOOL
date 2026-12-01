@@ -5,6 +5,28 @@ using MSSQLTool.Model;
 
 namespace MSSQLTool.Completion
 {
+    // Host-neutral completion operations. The editor owns document versions and applies edits.
+    internal interface ISqlLanguageService
+    {
+        List<CompletionItem> Complete(CompletionContext context, MetadataSnapshot metadata);
+        List<CompletionItem> Filter(List<CompletionItem> candidates, string prefix, bool explicitRequest);
+        string[] SignatureHelp(string target, int argumentIndex);
+    }
+
+    internal sealed class SqlLanguageService : ISqlLanguageService
+    {
+        internal static ISqlLanguageService Instance { get; } = new SqlLanguageService();
+
+        public List<CompletionItem> Complete(CompletionContext context, MetadataSnapshot metadata)
+            => SqlCompletionAnalyzer.BuildCandidates(context, metadata);
+
+        public List<CompletionItem> Filter(List<CompletionItem> candidates, string prefix, bool explicitRequest)
+            => SqlCompletionAnalyzer.FilterCandidates(candidates, prefix, explicitRequest);
+
+        public string[] SignatureHelp(string target, int argumentIndex)
+            => SqlCompletionAnalyzer.BuiltInSignatureVariants(target, argumentIndex);
+    }
+
     internal enum CompletionItemKind { Keyword, Server, Database, Schema, Table, View, Column, Parameter, Procedure, Function, Synonym, Sequence, Type, Snippet, Join }
 
     internal sealed class CompletionItem
@@ -46,6 +68,16 @@ namespace MSSQLTool.Completion
 
         /// <summary>Metadata row this candidate was built from, when the text can be derived lazily.</summary>
         internal DatabaseObjectMetadata ObjectSource { get; set; }
+
+        /// <summary>
+        /// Which catalogue produced this candidate ("column", "routine parameter", ...), shown by the
+        /// completion debug panel.  Only filled where the kind alone cannot tell the source apart;
+        /// metadata objects are answered from <see cref="ObjectSource"/> instead.
+        /// </summary>
+        internal string SourceLabel { get; set; }
+
+        /// <summary>Owner of <see cref="SourceLabel"/> (the table whose column this is).</summary>
+        internal string SourceOwner { get; set; }
         internal bool OmitSchema { get; set; }
         internal bool AutoAlias { get; set; }
         internal CompletionContext AliasContext { get; set; }
@@ -80,6 +112,8 @@ namespace MSSQLTool.Completion
         }
         public bool IsSystem { get; set; }
         public int Score { get; set; }
+        internal string UsageContext { get; set; }
+        internal string UsageKind => string.IsNullOrEmpty(UsageContext) ? Kind.ToString() : Kind + ":" + UsageContext;
         public string ScopeKey
         {
             get { return scopeKey; }
@@ -91,7 +125,7 @@ namespace MSSQLTool.Completion
         {
             get
             {
-                if (usageKey == null) usageKey = (scopeKey ?? string.Empty) + "|" + kind + "|" + displayText;
+                if (usageKey == null) usageKey = (scopeKey ?? string.Empty) + "|" + UsageKind + "|" + displayText;
                 return usageKey;
             }
         }
@@ -211,8 +245,9 @@ namespace MSSQLTool.Completion
         internal CompletionItem Clone() => new CompletionItem
         {
             DisplayText = DisplayText, InsertText = InsertText,
-            Kind = Kind, IsSystem = IsSystem, Score = Score, ScopeKey = ScopeKey,
+            Kind = Kind, IsSystem = IsSystem, Score = Score, ScopeKey = ScopeKey, UsageContext = UsageContext,
             ObjectSource = ObjectSource, OmitSchema = OmitSchema, AutoAlias = AutoAlias, AliasContext = AliasContext,
+            SourceLabel = SourceLabel, SourceOwner = SourceOwner,
             description = description, descriptionProvider = descriptionProvider,
             detailText = detailText, detailTextProvider = detailTextProvider
         };
@@ -231,6 +266,7 @@ namespace MSSQLTool.Completion
         public CompletionItemKind Kind { get; set; }
         public bool IsSystem { get; set; }
         public bool IsTableValuedFunction { get; set; }
+        public bool HasTrigger { get; set; }
         public bool IsExternal { get; set; }
         public List<ColumnMetadata> Columns { get; } = new List<ColumnMetadata>();
         // Indexes and constraints arrive with the background enrichment pass,
@@ -657,7 +693,7 @@ namespace MSSQLTool.Completion
 
     internal enum CompletionContextKind
     {
-        General, DataSource, Member, Join, InsertBody, InsertColumns, UpdateSet,
+        General, DataSource, Member, Join, InsertBody, InsertColumns, InsertValues, UpdateSet,
         ExecuteObject, ExecuteArguments, ExecuteArgumentValue, FunctionArguments, Predicate, GroupBy, OrderBy, MergeSource,
         SelectList, WindowPartitionBy, WindowOrderBy, Output, Pivot, CreateTableDefinition, ConstraintColumns,
         AlterTableAction, AlterTableColumn, IndexColumns,
@@ -668,17 +704,26 @@ namespace MSSQLTool.Completion
         // "FROM dbo.Orders o WITH (|" — the hint name is the body of the parenthesis.
         TableHint,
         // "... OPTION (|" — the query hint is the body of the parenthesis.
-        QueryHint
+        QueryHint, ClauseContinuation
     }
 
     internal sealed class CompletionContext
     {
+        internal bool HasDerivedQueryAliases { get; set; }
+        internal long RequestStartedAt { get; set; }
+        internal IEnumerable<string> ClauseCandidates { get; set; }
         public CompletionContextKind Kind { get; set; }
         public SqlPredicateState PredicateState { get; set; }
         public int PredicateDepth { get; set; }
         public string Prefix { get; set; }
         public string Qualifier { get; set; }
         public int ReplacementStartColumn { get; set; }
+
+        /// <summary>
+        /// True when the caret follows a complete clause keyword ("FROM|"): the item is inserted
+        /// after the keyword rather than replacing it, so it has to bring the separating blank.
+        /// </summary>
+        public bool InsertNeedsLeadingSpace { get; set; }
 
         // Caret position the request was made at.  Together with
         // ReplacementStartColumn this identifies the completion session: a request
@@ -697,10 +742,26 @@ namespace MSSQLTool.Completion
         public string MaskedStatement { get; set; }
         public List<DeclaredVariableInfo> DeclaredVariables { get; set; }
 
+        /// <summary>
+        /// Variables declared earlier in the same batch.  The analyzer receives only the statement
+        /// window, so a DECLARE written above the statement the caret is in is not in
+        /// <see cref="CurrentBatch"/>; the editor scans that prefix once per batch edit and hands
+        /// the list in, so the popup offers the same @variables in every statement of the batch.
+        /// </summary>
+        public IReadOnlyList<DeclaredVariableInfo> BatchVariables { get; set; }
+
         // Absolute caret offset into DocumentText, kept so the completion pipeline can ask the
         // shared document model which aliases are visible instead of guessing from text.
         public int CaretOffset { get; set; } = -1;
         public string DocumentText { get; set; }
+
+        /// <summary>
+        /// Caret offset inside <see cref="CurrentStatement"/>, in the coordinates of the statement
+        /// text the analyzer actually parsed.  The statement window can be advanced past a boundary
+        /// the token scan missed, so this cannot be derived from the editor caret afterwards; the
+        /// debug panel renders the caret marker from it.
+        /// </summary>
+        public int CaretInStatement { get; set; }
 
         public HashSet<string> UsedParameters { get; } = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         public HashSet<string> ReferencedColumns { get; } = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -714,6 +775,7 @@ namespace MSSQLTool.Completion
         public List<SqlEditorDiagnostic> Diagnostics { get; } = new List<SqlEditorDiagnostic>();
         public bool HasParseErrors { get; set; }
         public int ArgumentIndex { get; set; }
+        public string[] InsertColumnNames { get; set; } = Array.Empty<string>();
         public bool IsJoinSource { get; set; }
         public bool IsDataSourceMember { get; set; }
         // "… JOIN dbo.Orders o |" — the only token that can follow is ON.  Set from the
@@ -740,6 +802,7 @@ namespace MSSQLTool.Completion
         /// from it.  This flag lets the cache decide without re-reading the setting.
         /// </summary>
         public bool SnippetsEnabled { get; set; }
+        internal int SnippetRevision { get; set; }
 
         /// <summary>
         /// The clause that owns the predicate: WHERE, HAVING or ON.  Only an ON predicate can be
@@ -760,6 +823,13 @@ namespace MSSQLTool.Completion
         // position has one entry point either way.
         public bool PositionDecidedByTree { get; set; }
         public bool HasOmittedSchemaQualifier { get; set; }
+
+        /// <summary>
+        /// True when the controller served this request from its statement-analysis cache, so the
+        /// popup reused a parse instead of running one.  Published for the debug panel: a wrong list
+        /// that comes with hit=true points at the cache key, not at the parser.
+        /// </summary>
+        public bool AnalysisCacheHit { get; set; }
     }
 
     internal sealed class DeclaredVariableInfo
